@@ -773,6 +773,96 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(data.get('isSuccess'), 0)
         self.assertEqual(UpstreamStub.received, [])
 
+    # ---------- 配棉要求：页面页签（issue #6） ----------
+
+    def test_page_has_pre_tabs(self):
+        """「颜色与色比」区块顶部两个页签：配色计算（默认）/ 配棉要求。"""
+        page = self.page()
+        self.assertIn('id="tab-calc"', page)
+        self.assertIn('id="tab-pre"', page)
+        self.assertIn('id="pane-calc"', page)
+        self.assertIn('id="pane-pre"', page)
+        self.assertIn("refs.tabCalc.addEventListener('click', () => selectTab('calc'));", page)
+        self.assertIn("refs.tabPre.addEventListener('click', () => selectTab('pre'));", page)
+        # 默认显示配色计算页签
+        self.assertIn('state.tab = tab;', page)
+        self.assertIn("tab: 'calc',", page)
+
+    def test_pre_tab_loads_and_saves(self):
+        """首次切到页签经 preinput 取数；保存经 presave，成功后重取 700 刷新。"""
+        page = self.page()
+        self.assertIn("fetch('/api/bt8/preinput'", page)
+        self.assertIn("fetch('/api/bt8/presave'", page)
+        # 首次切到页签才取数
+        self.assertIn('if (!state.pre.loaded && !state.pre.loading) loadPre();', page)
+        # 保存成功后重取输入且不自动计算，并切回配色页签
+        self.assertIn('await loadRemoteInput(false);', page)
+        self.assertIn("selectTab('calc');", page)
+        self.assertIn("loadRemoteInput(autoRun = true)", page)
+
+    def test_pre_tab_columns(self):
+        """列：行号、简称、配棉比、混预、条搭根数、条搭克重；简称取 CPNITMVER 同源。"""
+        page = self.page()
+        for key in ('preColMatrat', 'preColMatrathy', 'preColTdgs', 'preColTdkz',
+                    'preSumMatrat', 'preSumMatrathy'):
+            self.assertIn(f'{key}:', page)
+        # 727 返回 CPNITMVER（与 700 的 MFMSHO 同源），映射为简称；MATPOS 不展示
+        self.assertIn('d.CPNITMVER', page)
+        self.assertNotIn('data-pk="MATPOS"', page)
+        # 合计只含配棉比与混预
+        self.assertIn("sumOf('MATRAT')", page)
+        self.assertIn("sumOf('MATRATHY')", page)
+
+    def test_pre_tab_save_validation(self):
+        """混预/条搭根数非负数字、空按 0，非法值点名列出问题行。"""
+        page = self.page()
+        for key in ('preIssueMatrathy', 'preIssueTdgs'):
+            self.assertIn(f'{key}:', page)
+            self.assertIn(f"key: '{key}'", page)
+        # 空值按 0 提交
+        self.assertIn('MATRATHY: Number.isFinite(matrathy) ? matrathy : 0,', page)
+        self.assertIn('TDGS: Number.isFinite(tdgs) ? tdgs : 0', page)
+
+    def test_pre_tab_retry_entries(self):
+        """preinput 失败有重新读取入口；presave 失败保留编辑内容可重试。"""
+        page = self.page()
+        self.assertIn('preRetryLoad', page)
+        self.assertIn("retry.addEventListener('click', loadPre);", page)
+        # 重取按钮只挂在取数错误上：保存失败重取会把未保存的编辑覆盖掉
+        self.assertIn("state.pre.errorKind === 'load'", page)
+        self.assertIn("state.pre.errorKind = 'save';", page)
+        # 保存失败时 state.pre.rows 未动，保存按钮始终可再点
+        self.assertIn("state.pre.error = err.i18n || {key: 'preSaveFailed',", page)
+        self.assertIn("refs.preSave.addEventListener('click', savePre);", page)
+        # 保存成功但 700 刷新失败时不保留成功提示
+        self.assertIn('if (!state.ctx.dataValid) state.pre.notice = null;', page)
+
+    def test_pre_tab_disabled_when_not_platform(self):
+        """非平台模式（缺登录凭据）或未配置 pre 节时页签禁用并提示原因。"""
+        page = self.page()
+        self.assertIn('refs.tabPre.disabled = !!blocker;', page)
+        self.assertIn('refs.tabPre.title = blocker ? msgText(blocker) : \'\';', page)
+        for key in ('preDisabledNoLogin', 'preDisabledNoPlatform',
+                    'preDisabledNoParams', 'preNoConfig'):
+            self.assertIn(f'{key}:', page)
+        # 原因归因：缺凭据 / 非平台模式 / 缺任务单参数分开报
+        self.assertIn("if (!state.ctx.loginID) return {key: 'preDisabledNoLogin'};", page)
+        self.assertIn("if (!state.platform) return {key: 'preDisabledNoPlatform'};", page)
+        self.assertIn("if (!state.ctx.inputParams) return {key: 'preDisabledNoParams'};", page)
+        self.assertIn("SERVER.preEnabled", page)
+        # 直接打开 HTML（无注入配置）时按未配置处理
+        self.assertIn("preReasonCode: 'no_base_url'", page)
+
+    def test_pre_tab_bilingual_and_renders_on_language_switch(self):
+        """切语言时页签与配棉要求区整页重绘。"""
+        page = self.page()
+        self.assertIn('data-i18n="tabCalc"', page)
+        self.assertIn('data-i18n="tabPre"', page)
+        # applyLanguage 里重绘页签、表格与状态区
+        block = page[page.index('function applyLanguage'):page.index('refs.langSwitch.addEventListener')]
+        for call in ('renderPreTab();', 'renderPreRows();', 'renderPreStatus();'):
+            self.assertIn(call, block)
+
     # ---------- 配置 ----------
 
     def test_missing_settings_disables_confirm_only(self):

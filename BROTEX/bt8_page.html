@@ -136,6 +136,28 @@ h3{font:600 12px/1.4 var(--sans);margin:0;letter-spacing:.03em}
 .sum-row{display:flex;align-items:baseline;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);font-size:11.5px;color:var(--ink-soft)}
 .sum-row strong{font:600 15px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
 
+/* ---------- 页签：配色计算 / 配棉要求 ---------- */
+.tabs{display:flex;gap:18px;align-items:baseline}
+.tab{
+  border:none;background:none;padding:0 0 6px;cursor:pointer;
+  font:600 13px/1.3 var(--sans);letter-spacing:.03em;color:var(--ink-soft);
+  border-bottom:2px solid transparent;transition:color .12s,border-color .12s;
+}
+.tab:hover:not(:disabled):not(.on){color:var(--ink)}
+.tab.on{color:var(--ink);border-bottom-color:var(--ink)}
+.tab:disabled{color:var(--rule-strong);cursor:default}
+
+/* ---------- 配棉要求表格 ---------- */
+.pre-table{margin-top:10px}
+.pre-table td{white-space:nowrap}
+.pre-table td.sl{text-align:left}
+.pre-table .inp{min-width:88px}
+.form-ok{
+  margin-top:14px;padding:10px 12px;border-left:3px solid var(--ok);
+  background:rgba(59,106,76,.08);font-size:11.5px;line-height:1.55;color:var(--ok);
+}
+.form-ok strong{display:block;margin-bottom:3px;font-weight:600}
+
 /* ---------- search params ---------- */
 .param-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px 16px;margin-top:12px}
 
@@ -359,16 +381,49 @@ tbody tr:last-child td{border-bottom:none}
   <!-- ========== 输入 ========== -->
   <section class="panel-input" aria-label="输入参数" data-i18n-aria="inputAria">
     <form id="calc-form" novalidate>
-      <div class="block">
+      <div class="block" id="colors-block">
         <div class="block-head">
-          <h2 data-i18n="colorsTitle">颜色与色比</h2>
+          <div class="tabs" role="tablist" data-i18n-aria="preTabsAria">
+            <button type="button" class="tab on" id="tab-calc" role="tab" aria-selected="true" data-tab="calc" data-i18n="tabCalc">配色计算</button>
+            <button type="button" class="tab" id="tab-pre" role="tab" aria-selected="false" data-tab="pre" data-i18n="tabPre">配棉要求</button>
+          </div>
           <button type="button" class="ghost-btn" id="add-color" data-i18n="addColor">添加颜色</button>
         </div>
-        <div class="rows" id="rows"></div>
-        <div class="sum-row">
-          <span data-i18n="sumLabel">色比合计</span>
-          <strong id="sum-value">0</strong>
-          <span id="sum-note" class="muted"></span>
+
+        <div id="pane-calc" role="tabpanel">
+          <div class="rows" id="rows"></div>
+          <div class="sum-row">
+            <span data-i18n="sumLabel">色比合计</span>
+            <strong id="sum-value">0</strong>
+            <span id="sum-note" class="muted"></span>
+          </div>
+        </div>
+
+        <!-- 配棉要求页签：主单据 727 的全部颜色行，只改混预与条搭根数（ADR-0004） -->
+        <div id="pane-pre" role="tabpanel" hidden>
+          <table class="pre-table">
+            <thead>
+              <tr>
+                <th data-i18n="rowLine">行号</th>
+                <th class="sl" data-i18n="rowShort">简称</th>
+                <th data-i18n="preColMatrat">配棉比</th>
+                <th data-i18n="preColMatrathy">混预</th>
+                <th data-i18n="preColTdgs">条搭根数</th>
+                <th data-i18n="preColTdkz">条搭克重</th>
+              </tr>
+            </thead>
+            <tbody id="pre-rows"></tbody>
+          </table>
+          <div class="sum-row">
+            <span data-i18n="preSumMatrat">配棉比合计</span>
+            <strong id="pre-sum-matrat">0</strong>
+            <span data-i18n="preSumMatrathy">混预合计</span>
+            <strong id="pre-sum-matrathy">0</strong>
+          </div>
+          <div class="form-error" id="pre-error" role="alert" hidden></div>
+          <div class="actions">
+            <button class="primary" id="pre-save" type="button" data-i18n="preSave">保存配棉要求</button>
+          </div>
         </div>
       </div>
 
@@ -603,6 +658,30 @@ const I18N = {
     rowDelete: '删除该颜色',
     bucketTitle: '桶位 {bucket}',
     emptyRows: '还没有颜色，点击右上角「添加颜色」开始。',
+    preTabsAria: '配色页签',
+    tabCalc: '配色计算',
+    tabPre: '配棉要求',
+    preColMatrat: '配棉比',
+    preColMatrathy: '混预',
+    preColTdgs: '条搭根数',
+    preColTdkz: '条搭克重',
+    preSumMatrat: '配棉比合计',
+    preSumMatrathy: '混预合计',
+    preEmpty: '该任务单没有配棉要求行。',
+    preReading: '正在读取配棉要求…',
+    preLoadFailed: '读取配棉要求失败：{message}',
+    preRetryLoad: '重新读取配棉要求',
+    preSave: '保存配棉要求',
+    preSaving: '正在保存…',
+    preSavedOk: '配棉要求已保存，颜色与色比已按最新数据刷新。',
+    preSaveFailed: '保存失败：{message}',
+    preNonJson: '保存服务返回了非 JSON 内容（HTTP {status}）',
+    preIssueMatrathy: '{label}：混预必须是非负数字。',
+    preIssueTdgs: '{label}：条搭根数必须是非负数字。',
+    preDisabledNoLogin: '缺少登录凭据，配棉要求页签不可用',
+    preDisabledNoPlatform: '页面未从 TotalLINK 按平台模式打开，配棉要求页签不可用',
+    preDisabledNoParams: '缺少任务单参数，配棉要求页签不可用',
+    preNoConfig: '未配置配棉要求接口',
     issuesTitle: '请检查输入',
     issueNoColor: '至少添加一种颜色。',
     issueRow: '第 {i} 行',
@@ -752,6 +831,30 @@ const I18N = {
     rowDelete: 'Xóa màu này',
     bucketTitle: 'Vị trí {bucket}',
     emptyRows: 'Chưa có màu nào, bấm「Thêm màu」ở góc trên bên phải để bắt đầu.',
+    preTabsAria: 'Thẻ phối màu',
+    tabCalc: 'Tính phối màu',
+    tabPre: 'Yêu cầu phối bông',
+    preColMatrat: 'Tỷ lệ phối bông',
+    preColMatrathy: 'Hỗn dự',
+    preColTdgs: 'Số dải ghép',
+    preColTdkz: 'Trọng lượng dải',
+    preSumMatrat: 'Tổng tỷ lệ phối bông',
+    preSumMatrathy: 'Tổng hỗn dự',
+    preEmpty: 'Lệnh sản xuất này không có dòng yêu cầu phối bông.',
+    preReading: 'Đang đọc yêu cầu phối bông…',
+    preLoadFailed: 'Đọc yêu cầu phối bông thất bại: {message}',
+    preRetryLoad: 'Đọc lại yêu cầu phối bông',
+    preSave: 'Lưu yêu cầu phối bông',
+    preSaving: 'Đang lưu…',
+    preSavedOk: 'Đã lưu yêu cầu phối bông, màu và tỷ lệ màu đã cập nhật theo dữ liệu mới.',
+    preSaveFailed: 'Lưu thất bại: {message}',
+    preNonJson: 'Dịch vụ lưu trả về nội dung không phải JSON (HTTP {status})',
+    preIssueMatrathy: '{label}: hỗn dự phải là số không âm.',
+    preIssueTdgs: '{label}: số dải ghép phải là số không âm.',
+    preDisabledNoLogin: 'Thiếu thông tin đăng nhập, thẻ yêu cầu phối bông không khả dụng',
+    preDisabledNoPlatform: 'Trang không được mở từ TotalLINK ở chế độ nền tảng, thẻ yêu cầu phối bông không khả dụng',
+    preDisabledNoParams: 'Thiếu tham số lệnh sản xuất, thẻ yêu cầu phối bông không khả dụng',
+    preNoConfig: 'Chưa cấu hình giao diện yêu cầu phối bông',
     issuesTitle: 'Vui lòng kiểm tra đầu vào',
     issueNoColor: 'Cần thêm ít nhất một màu.',
     issueRow: 'Dòng {i}',
@@ -900,7 +1003,8 @@ const SAMPLE = {
 };
 
 /* 服务端注入的配置（page_server.py 写在 <body> 开头）；直接打开 HTML 文件时没有 */
-const SERVER = window.SERVER_CONFIG || {confirmEnabled: false, confirmReason: '', confirmReasonCode: 'no_base_url'};
+const SERVER = window.SERVER_CONFIG || {confirmEnabled: false, confirmReason: '', confirmReasonCode: 'no_base_url',
+                                        preEnabled: false, preReason: '', preReasonCode: 'no_base_url'};
 
 /* ===================== 状态 ===================== */
 const state = {
@@ -921,7 +1025,12 @@ const state = {
   runmeta: {key: 'notCalculated'},  // 结果区右上角状态，随语言重绘
   formIssues: [],      // 校验问题 [{key,vars}|{raw}]
   inputRetry: false,   // 表单错误区是否附带「重新读取任务单」
-  errorInfo: null      // 结果区错误面板的内容
+  errorInfo: null,     // 结果区错误面板的内容
+  tab: 'calc',         // 当前页签：calc 配色计算 / pre 配棉要求
+  pre: {               // 配棉要求页签（主单据 727）
+    loaded: false, loading: false, saving: false,
+    rows: [], error: null, errorKind: null, issues: [], notice: null
+  }
 };
 
 const refs = {
@@ -951,7 +1060,16 @@ const refs = {
   planRows: document.getElementById('plan-rows'),
   listCount: document.getElementById('list-count'),
   banner: document.getElementById('confirm-banner'),
-  langSwitch: document.getElementById('lang-switch')
+  langSwitch: document.getElementById('lang-switch'),
+  tabCalc: document.getElementById('tab-calc'),
+  tabPre: document.getElementById('tab-pre'),
+  paneCalc: document.getElementById('pane-calc'),
+  panePre: document.getElementById('pane-pre'),
+  preRows: document.getElementById('pre-rows'),
+  preSumMatrat: document.getElementById('pre-sum-matrat'),
+  preSumMatrathy: document.getElementById('pre-sum-matrathy'),
+  preError: document.getElementById('pre-error'),
+  preSave: document.getElementById('pre-save')
 };
 
 /* ===================== 工具 ===================== */
@@ -970,6 +1088,10 @@ const fmtErr = v => {
 const relCumPct = r => num(r.cum_rel_error_pct ?? r.cum_error_pct);
 const fmtD = v => { const n = Number(v); return Number.isFinite(n) ? String(Number(n.toFixed(6))) : '—'; };
 const fmtSum = v => { const n = Number(v); return Number.isFinite(n) ? String(Number(n.toFixed(2))) : '0'; };
+/* 配棉要求表格里的只读数值：模型返回 NULL（未填/无组克重）显示 — */
+const fmtPreText = v => (v == null || String(v).trim() === '') ? '—' : String(v);
+/* 可编辑数值的输入框值：NULL 显示为空，提交时按 0（ticket #6） */
+const preInputVal = v => (v == null ? '' : String(v));
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function textOn(hex){
@@ -1061,6 +1183,7 @@ function renderRows(){
   refs.reset.hidden = state.platform;
   refs.addColor.disabled = state.rows.length >= 8;
   refs.addColor.title = t(state.rows.length >= 8 ? 'addColorMax' : 'addColorOne');
+  renderPreTab();
   updateSums();
   updateSearchMeta();
 }
@@ -2017,8 +2140,248 @@ refs.planRows.addEventListener('keydown', e => {
   }
 });
 
+/* ===================== 配棉要求页签 ===================== */
+/* 数据来自主单据模型 TMESMFGPLN10X#727（page_server 转发 preinput/presave）。
+   只改混预（MATRATHY）与条搭根数（TDGS），全量行保存；成功后重取牵伸
+   计算输入（700）刷新颜色与色比、切回配色页签，不自动计算（ADR-0004）。 */
+
+function makePreRow(d = {}){
+  return {
+    uid: ++uidSeq,
+    MFMLIN: d.MFMLIN ?? '',
+    MFMSHO: d.MFMSHO ?? d.CPNITMVER ?? '',   // 727 返回 CPNITMVER，与 700 的 MFMSHO 同源
+    MATRAT: d.MATRAT ?? '',
+    MATRATHY: d.MATRATHY ?? '',
+    TDGS: d.TDGS ?? '',
+    TDKZ: d.TDKZ ?? ''
+  };
+}
+
+/* 返回页签禁用原因的消息对象；可用时返回 null */
+function preTabBlocker(){
+  if (!SERVER.preEnabled) {
+    if (SERVER.preReasonCode === 'no_base_url') return {key: 'confirmNoBase'};
+    return SERVER.preReason ? {raw: SERVER.preReason} : {key: 'preNoConfig'};
+  }
+  if (!state.ctx.loginID) return {key: 'preDisabledNoLogin'};
+  if (!state.platform) return {key: 'preDisabledNoPlatform'};
+  if (!state.ctx.inputParams) return {key: 'preDisabledNoParams'};
+  return null;
+}
+
+function renderPreTab(){
+  const blocker = preTabBlocker();
+  refs.tabPre.disabled = !!blocker;
+  refs.tabPre.title = blocker ? msgText(blocker) : '';
+}
+
+function selectTab(tab){
+  if (tab !== 'calc' && tab !== 'pre') return;
+  if (tab === 'pre' && refs.tabPre.disabled) return;
+  state.tab = tab;
+  refs.tabCalc.classList.toggle('on', tab === 'calc');
+  refs.tabPre.classList.toggle('on', tab === 'pre');
+  refs.tabCalc.setAttribute('aria-selected', String(tab === 'calc'));
+  refs.tabPre.setAttribute('aria-selected', String(tab === 'pre'));
+  refs.paneCalc.hidden = tab !== 'calc';
+  refs.panePre.hidden = tab !== 'pre';
+  if (tab === 'pre') {
+    refs.addColor.hidden = true;
+    // 首次切到页签时经 preinput 取数
+    if (!state.pre.loaded && !state.pre.loading) loadPre();
+  } else {
+    refs.addColor.hidden = state.platform;
+  }
+}
+
+refs.tabCalc.addEventListener('click', () => selectTab('calc'));
+refs.tabPre.addEventListener('click', () => selectTab('pre'));
+
+/* 配棉要求输入框里按回车不触发外层表单的「开始计算」 */
+refs.panePre.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
+});
+
+function renderPreRows(){
+  if (!state.pre.rows.length) {
+    refs.preRows.innerHTML = `<tr><td colspan="6" class="muted">${esc(t('preEmpty'))}</td></tr>`;
+  } else {
+    refs.preRows.innerHTML = state.pre.rows.map((r, i) => `
+      <tr data-uid="${r.uid}">
+        <td class="num">${esc(r.MFMLIN)}</td>
+        <td class="sl" title="${esc(r.MFMSHO)}">${esc(r.MFMSHO)}</td>
+        <td class="num">${esc(fmtPreText(r.MATRAT))}</td>
+        <td><input class="inp num" type="number" min="0" step="any" data-pk="MATRATHY" data-i="${i}" value="${esc(preInputVal(r.MATRATHY))}" autocomplete="off"></td>
+        <td><input class="inp num" type="number" min="0" step="any" data-pk="TDGS" data-i="${i}" value="${esc(preInputVal(r.TDGS))}" autocomplete="off"></td>
+        <td class="num">${esc(fmtPreText(r.TDKZ))}</td>
+      </tr>`).join('');
+  }
+  updatePreSums();
+}
+
+function updatePreSums(){
+  // 合计行只含配棉比与混预（TDGS/TDKZ 不合计）
+  const sumOf = key => state.pre.rows.reduce((s, r) => s + Math.max(0, num(r[key])), 0);
+  refs.preSumMatrat.textContent = fmtSum(sumOf('MATRAT'));
+  refs.preSumMatrathy.textContent = fmtSum(sumOf('MATRATHY'));
+}
+
+refs.preRows.addEventListener('input', e => {
+  const k = e.target.dataset.pk;
+  if (!k) return;
+  const row = state.pre.rows[Number(e.target.dataset.i)];
+  if (!row) return;
+  row[k] = e.target.value;
+  updatePreSums();
+});
+
+/* 状态区：取数失败（带重试）→ 校验问题 → 保存成功提示，按语言重绘 */
+function renderPreStatus(){
+  const box = refs.preError;
+  refs.preSave.disabled = state.pre.loading || state.pre.saving;
+  refs.preSave.textContent = t(state.pre.loading ? 'preReading'
+    : state.pre.saving ? 'preSaving' : 'preSave');
+  box.hidden = true;
+  box.className = 'form-error';
+  box.innerHTML = '';
+  const content = state.pre.error ? `<strong>${esc(msgText(state.pre.error))}</strong>`
+    : state.pre.issues.length
+      ? `<strong>${esc(t('issuesTitle'))}</strong><ul>` +
+        state.pre.issues.map(it => `<li>${esc(msgText(it))}</li>`).join('') + '</ul>'
+    : state.pre.notice ? `<strong>${esc(msgText(state.pre.notice))}</strong>` : '';
+  if (!content) return;
+  box.innerHTML = content;
+  // 「重新读取配棉要求」只在取数失败时出现；保存失败保留编辑内容，
+  // 重试就是再点一次保存按钮，重取会把未保存的编辑覆盖掉
+  if (state.pre.error && state.pre.errorKind === 'load' && !state.pre.loading) {
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'confirm-go secondary';
+    retry.textContent = t('preRetryLoad');
+    retry.addEventListener('click', loadPre);
+    box.appendChild(retry);
+  }
+  box.hidden = false;
+}
+
+async function loadPre(){
+  if (state.pre.loading) return;
+  const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
+  state.pre.loading = true;
+  state.pre.error = null;
+  state.pre.errorKind = null;
+  state.pre.notice = null;
+  renderPreStatus();
+  try {
+    const res = await fetch('/api/bt8/preinput', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({loginID: state.ctx.loginID, MFGNUM: mfgnum,
+                            MFBLIN: mfblin, YARNGRP: yarngrp})
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch (_) { throw pageError('inputNonJson', {status: res.status}); }
+    if (data.isSuccess !== 1) {
+      const err = new Error(data.message || `HTTP ${res.status}`);
+      const key = LINK_ERROR_KEYS[data.code];
+      err.i18n = key ? {key} : {raw: data.message || `HTTP ${res.status}`};
+      throw err;
+    }
+    // 空行集是合法结果（主单据没有颜色行），显示空表格
+    state.pre.rows = (data.rows || []).map(makePreRow);
+    state.pre.loaded = true;
+    state.pre.error = null;
+    state.pre.errorKind = null;
+    renderPreRows();
+  } catch (err) {
+    state.pre.error = err.i18n || {key: 'preLoadFailed',
+                                   vars: {message: err.message || String(err)}};
+    state.pre.errorKind = 'load';
+    renderPreRows();
+  } finally {
+    state.pre.loading = false;
+    renderPreStatus();
+  }
+}
+
+/* 保存前校验：混预/条搭根数非负数字，空按 0；非法值点名列出问题行 */
+function validatePre(){
+  const issues = [];
+  const rows = state.pre.rows.map((r, i) => {
+    const label = String(r.MFMSHO || '').trim() || String(r.MFMLIN || '').trim()
+      || t('issueRow', {i: i + 1});
+    const matrathy = Number(r.MATRATHY);
+    const tdgs = Number(r.TDGS);
+    if (String(r.MATRATHY).trim() !== '' && (!Number.isFinite(matrathy) || matrathy < 0)) {
+      issues.push({key: 'preIssueMatrathy', vars: {label}});
+    }
+    if (String(r.TDGS).trim() !== '' && (!Number.isFinite(tdgs) || tdgs < 0)) {
+      issues.push({key: 'preIssueTdgs', vars: {label}});
+    }
+    return {
+      MFMLIN: Number(r.MFMLIN),
+      MATRATHY: Number.isFinite(matrathy) ? matrathy : 0,
+      TDGS: Number.isFinite(tdgs) ? tdgs : 0
+    };
+  });
+  return {rows, issues};
+}
+
+async function savePre(){
+  if (state.pre.saving || state.pre.loading) return;
+  const {rows, issues} = validatePre();
+  state.pre.notice = null;
+  if (issues.length) {
+    state.pre.issues = issues;
+    renderPreStatus();
+    return;
+  }
+  state.pre.issues = [];
+  state.pre.saving = true;
+  renderPreStatus();
+  const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
+  try {
+    const res = await fetch('/api/bt8/presave', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({loginID: state.ctx.loginID, MFGNUM: mfgnum,
+                            MFBLIN: mfblin, YARNGRP: yarngrp, rows})
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch (_) { throw pageError('preNonJson', {status: res.status}); }
+    if (data.isSuccess !== 1) {
+      const err = new Error(data.message || `HTTP ${res.status}`);
+      const key = LINK_ERROR_KEYS[data.code];
+      err.i18n = key ? {key} : {raw: data.message || `HTTP ${res.status}`};
+      throw err;
+    }
+    // 保存成功：重取 700 刷新颜色与色比并切回配色页签，不自动计算
+    state.pre.error = null;
+    state.pre.errorKind = null;
+    state.pre.notice = {key: 'preSavedOk'};
+    await loadRemoteInput(false);
+    // 刷新失败（loadRemoteInput 内部已给重试入口）不保留成功提示，免得误导
+    if (!state.ctx.dataValid) state.pre.notice = null;
+    selectTab('calc');
+  } catch (err) {
+    // 保存失败保留编辑内容（state.pre.rows 未动），可再点保存重试
+    state.pre.error = err.i18n || {key: 'preSaveFailed',
+                                   vars: {message: err.message || String(err)}};
+    state.pre.errorKind = 'save';
+  } finally {
+    state.pre.saving = false;
+    renderPreStatus();
+  }
+}
+
+refs.preSave.addEventListener('click', savePre);
+
 /* 没有 data 参数时，用三个业务参数请本地服务查模型 700 取输入 */
-async function loadRemoteInput(){
+async function loadRemoteInput(autoRun = true){
   const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
   setRunmeta('runmetaReading');
   refs.formError.hidden = true;
@@ -2048,9 +2411,12 @@ async function loadRemoteInput(){
     applyRows(rows);
     applySearch(null);
     renderRows();
+    clearResults();
     if (state.ctx.errors.length) showFormError(state.ctx.errors);
-    if (state.platform) run();
-    else showFormError([{key: 'inputIncomplete'}]);
+    if (autoRun) {
+      if (state.platform) run();
+      else showFormError([{key: 'inputIncomplete'}]);
+    }
   } catch (err) {
     // 回传参数是齐的，只是输入没取到：不要退回本地计算，给一个重试入口
     state.platform = false;
@@ -2078,6 +2444,9 @@ function applyLanguage(lang){
   renderBanner();
   if (state.errorInfo) refs.errorText.textContent = msgText(state.errorInfo);
   if (state.formIssues.length) renderFormError();
+  renderPreTab();
+  renderPreRows();
+  renderPreStatus();
 }
 
 refs.langSwitch.addEventListener('click', e => {
@@ -2090,6 +2459,8 @@ refs.langSwitch.addEventListener('click', e => {
   applyStaticI18n();
   refs.ghostRing.innerHTML = ringSVG(null, true);
   refs.runmeta.textContent = t(state.runmeta.key, state.runmeta.vars);
+  renderPreTab();
+  renderPreRows();
 
   state.ctx = readUrlContext();
   // 只有 data / para / rowData 都合法才进入平台模式（只读 + 可回传）

@@ -28,6 +28,8 @@ TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上�
 | GET | `/api/bt8/sample` | 内置示例输入（本地调试用） |
 | POST | `/api/bt8/calc` | 调用 `bt8.linkrun`，原样返回其 JSON |
 | POST | `/api/bt8/input` | 用 `MFGNUM/MFBLIN/YARNGRP` 查模型 700（`linkDMDatasetResult`），返回颜色行 |
+| POST | `/api/bt8/preinput` | 用 `loginID + MFGNUM/MFBLIN/YARNGRP` 查主单据 TMESMFGPLN10X#727（`linkDMDatasetResult`），原样返回配棉要求的全部颜色行（空行集返回空 `rows`） |
+| POST | `/api/bt8/presave` | 接收 `loginID` + 三个业务参数 + `rows`（每行 `MFMLIN/MATRATHY/TDGS`），打包成 `PREJSON` 提交主单据 727 动作脚本（`linkDMGridRowSubmit`，scriptType=4） |
 | POST | `/api/bt8/confirm` | 组装并转发确认报文到 TotalLINK |
 | GET | `/favicon.ico` | 204 |
 | 其他 | — | 404，JSON `{"isSuccess":0,"message":"页面不存在"}` |
@@ -63,6 +65,19 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
         "api": "/api/DataModel/linkDMDatasetResult",
         "dmCode": "TMESMFGPLN10X727X",
         "dmNum": 700
+      },
+      "pre": {
+        "input": {
+          "api": "/api/DataModel/linkDMDatasetResult",
+          "dmCode": "TMESMFGPLN10X",
+          "dmNum": 727
+        },
+        "save": {
+          "api": "/api/DataModel/linkDMGridRowSubmit",
+          "dmCode": "TMESMFGPLN10X",
+          "dmNum": 727,
+          "scriptType": 4
+        }
       }
     }
   }
@@ -75,6 +90,7 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 - `timeout` 单次转发的超时秒数，默认 30。TotalLINK 迁移版在配额预检时可能让服务端等待 10–30 秒，10 秒偏紧。
 - `server` 节可选，命令行 `--host/--port` 优先于它。
 - 配置文件缺失或某功能缺 `base_url` 时，服务照常启动、计算照常可用，但该功能的「确认」按钮禁用并说明原因。
+- `features.<name>.pre` 节（配棉要求页签，ADR-0004）：`pre.input` 查主单据 727，`pre.save` 提交主单据 727 动作脚本；`presave` 的 `rowData` 恰好一个 `PREJSON` 键装 rows 的 JSON 文本（键必须始终存在，否则脚本行级占位符不会被替换），`Para` 按模型参数顺序 `[MFGNUM, MFBLIN, YARNGRP]`。缺 `pre` 节时 `/api/bt8/preinput` 与 `/api/bt8/presave` 均禁用并说明原因，与 confirm 的降级模式一致；页面配置同时注入 `preEnabled`/`preReasonCode`。
 
 ---
 

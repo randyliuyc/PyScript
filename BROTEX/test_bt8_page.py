@@ -47,6 +47,19 @@ FEATURE_CONF = {
         'dmCode': 'TMESMFGPLN10X727X',
         'dmNum': 700,
     },
+    'pre': {
+        'input': {
+            'api': '/api/DataModel/linkDMDatasetResult',
+            'dmCode': 'TMESMFGPLN10X',
+            'dmNum': 727,
+        },
+        'save': {
+            'api': '/api/DataModel/linkDMGridRowSubmit',
+            'dmCode': 'TMESMFGPLN10X',
+            'dmNum': 727,
+            'scriptType': 4,
+        },
+    },
 }
 
 
@@ -205,6 +218,36 @@ class PageServerTests(unittest.TestCase):
                                       {'Content-Type': 'application/json'}, base=base)
         return status, json.loads(raw.decode('utf-8'))
 
+    def pre_request(self, **overrides):
+        body = {
+            'loginID': 'token-42',
+            'MFGNUM': 'SFAG260300002',
+            'MFBLIN': '10',
+            'YARNGRP': '',
+        }
+        body.update(overrides)
+        return body
+
+    def pre_rows(self):
+        return [
+            {'MFMLIN': 10, 'MATRATHY': 33.0, 'TDGS': 2},
+            {'MFMLIN': 20, 'MATRATHY': 15.5, 'TDGS': 0},
+        ]
+
+    def post_preinput(self, body, base=None, origin=None):
+        headers = {'Content-Type': 'application/json'}
+        if origin:
+            headers['Origin'] = origin
+        status, _, raw = self.request('/api/bt8/preinput', 'POST', body, headers, base=base)
+        return status, json.loads(raw.decode('utf-8'))
+
+    def post_presave(self, body, base=None, origin=None):
+        headers = {'Content-Type': 'application/json'}
+        if origin:
+            headers['Origin'] = origin
+        status, _, raw = self.request('/api/bt8/presave', 'POST', body, headers, base=base)
+        return status, json.loads(raw.decode('utf-8'))
+
     # ---------- 路由 ----------
 
     def test_root_redirects_to_bt8(self):
@@ -268,6 +311,10 @@ class PageServerTests(unittest.TestCase):
 
     def test_page_reports_confirm_available(self):
         self.assertIn('"confirmEnabled": true', self.page())
+
+    def test_page_reports_pre_available(self):
+        """settings 带完整 pre 节时，页面配置注入配棉要求页签可用。"""
+        self.assertIn('"preEnabled": true', self.page())
 
     def test_page_uses_relative_error_thresholds(self):
         """页面判定口径与服务端一致：单色按相对误差，优先色 2%、普通色 5%。"""
@@ -567,6 +614,165 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(data.get('isSuccess'), 0)
         self.assertIn('未配置 TotalLINK 地址', data.get('message', ''))
 
+    # ---------- 配棉要求：取数（preinput） ----------
+
+    def test_preinput_returns_rows(self):
+        UpstreamStub.received.clear()
+        status, data = self.post_preinput(self.pre_request())
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        self.assertEqual(len(data['rows']), 2)
+
+        sent = UpstreamStub.received[-1]
+        self.assertIn('/api/DataModel/linkDMDatasetResult', sent['path'])
+        self.assertEqual(sent['event'], 'pre.query')
+        body = json.loads(sent['body'])
+        self.assertEqual(body['loginID'], 'token-42')
+        self.assertEqual(body['par']['dmCode'], FEATURE_CONF['pre']['input']['dmCode'])
+        self.assertEqual(body['par']['dmNum'], FEATURE_CONF['pre']['input']['dmNum'])
+        self.assertEqual(body['par']['Para'], ['SFAG260300002', '10', ''])
+        self.assertIs(body['par']['SimpleFlag'], False)
+
+    def test_preinput_requires_login_id(self):
+        status, data = self.post_preinput(self.pre_request(loginID=''))
+        self.assertEqual(status, 400)
+        self.assertIn('登录凭据', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_preinput_requires_task_params(self):
+        UpstreamStub.received.clear()
+        status, data = self.post_preinput(self.pre_request(MFGNUM=''))
+        self.assertEqual(status, 400)
+        self.assertIn('MFGNUM', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_preinput_allows_empty_rows(self):
+        """主单据没有颜色行时返回空行集，页面据此显示空表格。"""
+        original = UpstreamStub.dataset_reply
+        UpstreamStub.dataset_reply = (200, {'isSuccess': 'true', 'data': {'Table': []}})
+        try:
+            status, data = self.post_preinput(self.pre_request())
+        finally:
+            UpstreamStub.dataset_reply = original
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        self.assertEqual(data.get('rows'), [])
+
+    def test_preinput_disabled_without_pre_section(self):
+        settings = {'totallink': dict(self.settings(self.upstream_url)['totallink']),
+                    'features': {'bt8': {
+                        k: v for k, v in FEATURE_CONF.items() if k != 'pre'}}}
+        _, base = self.start_server(settings)
+        status, data = self.post_preinput(self.pre_request(), base=base)
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('未配置配棉要求取数接口', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    # ---------- 配棉要求：保存（presave） ----------
+
+    def test_presave_builds_link_submit_body(self):
+        status, data = self.post_presave(self.pre_request(rows=self.pre_rows()))
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        self.assertEqual(data.get('rowsAffected'), 1)
+
+        self.assertEqual(len(UpstreamStub.received), 1)
+        got = UpstreamStub.received[0]
+        self.assertEqual(got['path'], FEATURE_CONF['pre']['save']['api'])
+        self.assertEqual(got['event'], 'pre.saved')
+        self.assertIn('application/json', got['content_type'])
+
+        sent = json.loads(got['body'].decode('utf-8'))
+        self.assertEqual(sent['loginID'], 'token-42')
+        self.assertEqual(sent['par']['dm']['dmCode'], FEATURE_CONF['pre']['save']['dmCode'])
+        self.assertEqual(sent['par']['dm']['dmNum'], FEATURE_CONF['pre']['save']['dmNum'])
+        self.assertEqual(sent['par']['dm']['Para'], ['SFAG260300002', '10', ''])
+        self.assertEqual(sent['par']['scriptType'], 4)
+        # rowData 恰好一个 PREJSON 键，装 rows 的 JSON 文本（守卫语义见 ADR-0004）
+        rowData = sent['par']['rowData']
+        self.assertEqual(set(rowData), {'PREJSON'})
+        self.assertEqual(json.loads(rowData['PREJSON']), self.pre_rows())
+
+    def test_build_pre_submit_packs_rows_into_prejson(self):
+        save_conf = FEATURE_CONF['pre']['save']
+        body = bt8_page.build_pre_submit(save_conf, 'tok', ['A', '10', ''],
+                                         [{'MFMLIN': 10, 'MATRATHY': 1, 'TDGS': 2}])
+        self.assertEqual(body['par']['dm']['dmCode'], save_conf['dmCode'])
+        self.assertEqual(body['par']['dm']['dmNum'], save_conf['dmNum'])
+        self.assertEqual(body['par']['dm']['Para'], ['A', '10', ''])
+        self.assertEqual(body['par']['scriptType'], save_conf['scriptType'])
+        self.assertEqual(list(body['par']['rowData']), ['PREJSON'])
+        self.assertEqual(json.loads(body['par']['rowData']['PREJSON']),
+                         [{'MFMLIN': 10, 'MATRATHY': 1, 'TDGS': 2}])
+
+    def test_presave_requires_login_id(self):
+        status, data = self.post_presave(self.pre_request(loginID='', rows=self.pre_rows()))
+        self.assertEqual(status, 400)
+        self.assertIn('登录凭据', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_presave_requires_task_params(self):
+        status, data = self.post_presave(self.pre_request(MFGNUM='', rows=self.pre_rows()))
+        self.assertEqual(status, 400)
+        self.assertIn('MFGNUM', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_presave_requires_rows(self):
+        for bad_rows in (None, [], [{'MATRATHY': 1}], 'nope', [{'MFMLIN': ''}]):
+            status, data = self.post_presave(self.pre_request(rows=bad_rows))
+            self.assertEqual(status, 400, bad_rows)
+            self.assertIn('rows', data.get('message', ''), bad_rows)
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_presave_failure_with_invalid_link_token(self):
+        UpstreamStub.reply = (200, {'isSuccess': 'false', 'message': '', 'action': '',
+                                    'data': 'InvalidLinkToken'})
+        status, data = self.post_presave(self.pre_request(rows=self.pre_rows()))
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('登录已失效', data.get('message', ''))
+        self.assertEqual(data.get('code'), 'InvalidLinkToken')
+
+    def test_preinput_upstream_non_json_is_reported(self):
+        original = UpstreamStub.dataset_reply
+        UpstreamStub.dataset_reply = (200, b'<html>gateway error</html>')
+        try:
+            status, data = self.post_preinput(self.pre_request())
+        finally:
+            UpstreamStub.dataset_reply = original
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('非 JSON', data.get('message', ''))
+
+    def test_presave_upstream_non_json_is_reported(self):
+        UpstreamStub.reply = (200, b'<html>gateway error</html>')
+        status, data = self.post_presave(self.pre_request(rows=self.pre_rows()))
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('非 JSON', data.get('message', ''))
+
+    def test_presave_disabled_without_pre_section(self):
+        settings = {'totallink': dict(self.settings(self.upstream_url)['totallink']),
+                    'features': {'bt8': {
+                        k: v for k, v in FEATURE_CONF.items() if k != 'pre'}}}
+        _, base = self.start_server(settings)
+        status, data = self.post_presave(self.pre_request(rows=self.pre_rows()), base=base)
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('未配置配棉要求保存接口', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_pre_endpoints_reject_foreign_origin(self):
+        status, data = self.post_preinput(self.pre_request(), origin='http://evil.example')
+        self.assertEqual(status, 403)
+        self.assertEqual(data.get('isSuccess'), 0)
+        status, data = self.post_presave(self.pre_request(rows=self.pre_rows()),
+                                         origin='http://evil.example')
+        self.assertEqual(status, 403)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertEqual(UpstreamStub.received, [])
+
     # ---------- 配置 ----------
 
     def test_missing_settings_disables_confirm_only(self):
@@ -600,6 +806,15 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(feature['api'], '/api/DataModel/linkDMGridRowSubmit')
         self.assertEqual(feature['input']['api'], '/api/DataModel/linkDMDatasetResult')
         self.assertEqual(feature['input']['dmNum'], 700)
+        # 配棉要求页签（issue #5）：取数与保存都走主单据 TMESMFGPLN10X#727
+        pre = feature['pre']
+        self.assertEqual(pre['input']['api'], '/api/DataModel/linkDMDatasetResult')
+        self.assertEqual(pre['input']['dmCode'], 'TMESMFGPLN10X')
+        self.assertEqual(pre['input']['dmNum'], 727)
+        self.assertEqual(pre['save']['api'], '/api/DataModel/linkDMGridRowSubmit')
+        self.assertEqual(pre['save']['dmCode'], 'TMESMFGPLN10X')
+        self.assertEqual(pre['save']['dmNum'], 727)
+        self.assertEqual(pre['save']['scriptType'], 4)
         # 生产/开发环境共用这套配置，切换环境只改 base_url（见 settings.json）
         self.assertIn(settings['totallink']['base_url'],
                       ('https://link.bros.cn', 'https://linkdev.bros.cn'))

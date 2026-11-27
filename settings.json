@@ -14,6 +14,19 @@
         "api": "/api/DataModel/linkDMDatasetResult",
         "dmCode": "TMESMFGPLN10X727X",
         "dmNum": 700
+      },
+      "pre": {
+        "input": {
+          "api": "/api/DataModel/linkDMDatasetResult",
+          "dmCode": "TMESMFGPLN10X",
+          "dmNum": 727
+        },
+        "save": {
+          "api": "/api/DataModel/linkDMGridRowSubmit",
+          "dmCode": "TMESMFGPLN10X",
+          "dmNum": 727,
+          "scriptType": 4
+        }
       }
     }
   }

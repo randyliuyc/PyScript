@@ -8,6 +8,7 @@ docs/specs/bt8-page-totallink.md 第 8 节）。对外只暴露：
     PAGE_FILE        页面 HTML 路径
     calc(raw_text)   调用 bt8.linkrun，返回其结果 JSON 文本
     build_submit()   组装 TotalLINK linkDMGridRowSubmit 的请求体
+    build_pre_submit() 组装配棉要求批量保存的 linkDMGridRowSubmit 请求体
     SAMPLE_PAYLOAD   /api/bt8/sample 的示例输入（本地调试用）
 
 路由、超时、Origin 校验与 linkResult 判定都在 page_server.py。
@@ -74,5 +75,29 @@ def build_submit(feature_conf, login_id, para, row_data, payload):
             },
             'scriptType': feature_conf.get('scriptType'),
             'rowData': rows,
+        },
+    }
+
+
+def build_pre_submit(save_conf, login_id, para, rows):
+    """组装配棉要求批量保存的 linkDMGridRowSubmit 请求体（ADR-0004）。
+
+    rowData 恰好一个 PREJSON 键，值是 rows 的 JSON 文本；键必须始终存在，
+    否则 727 脚本里的行级占位符 #PREJSON# 不会被替换（守卫语义见 ADR-0004）。
+    Para 按模型参数顺序：MFGNUM、MFBLIN、YARNGRP。
+    """
+    return {
+        'loginID': login_id,
+        'par': {
+            'dm': {
+                'dmCode': save_conf.get('dmCode'),
+                'dmNum': save_conf.get('dmNum'),
+                'Para': list(para),
+            },
+            'scriptType': save_conf.get('scriptType'),
+            'rowData': {
+                'PREJSON': json.dumps(rows, ensure_ascii=False,
+                                      separators=(',', ':'), allow_nan=False),
+            },
         },
     }

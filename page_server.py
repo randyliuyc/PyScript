@@ -95,6 +95,23 @@ def totallink_config(settings):
     return base, timeout
 
 
+def _feature_section(settings, name, *path):
+    """按 path 逐层取功能配置的子节（缺层返回空节）。"""
+    conf = feature_config(settings, name)
+    for key in path:
+        conf = _section(conf, key)
+    return conf
+
+
+def _api_target(settings, name, *path):
+    """按 path 逐层进入功能配置节，拼出 api 的完整地址；不完整时第一项为 None。"""
+    base, timeout = totallink_config(settings)
+    api = str(_feature_section(settings, name, *path).get('api') or '').strip()
+    if not base or not api:
+        return None, timeout
+    return base + (api if api.startswith('/') else '/' + api), timeout
+
+
 def confirm_target(settings, name):
     """返回 (完整提交地址, 超时)；地址不完整时第一项为 None。"""
     base, timeout = totallink_config(settings)
@@ -106,30 +123,62 @@ def confirm_target(settings, name):
 
 def input_target(settings, name):
     """输入查询模型的完整地址（linkDMDatasetResult）；未配置时第一项为 None。"""
-    base, timeout = totallink_config(settings)
-    conf = _section(feature_config(settings, name), 'input')
-    api = str(conf.get('api') or '').strip()
-    if not base or not api:
-        return None, timeout
-    return base + (api if api.startswith('/') else '/' + api), timeout
+    return _api_target(settings, name, 'input')
+
+
+def dataset_status(settings, name, path, label):
+    """某个 linkDMDatasetResult 查询节能否使用，返回 (可用, 不可用原因)。"""
+    base, _ = totallink_config(settings)
+    if not base:
+        return False, '未配置 TotalLINK 地址'
+    conf = _feature_section(settings, name, *path)
+    if not str(conf.get('api') or '').strip():
+        return False, f'未配置{label}接口'
+    if conf.get('dmCode') in (None, '') or conf.get('dmNum') in (None, ''):
+        return False, f'{label}模型编号配置不完整'
+    return True, ''
 
 
 def input_status(settings, name):
     """输入查询能否使用，返回 (可用, 不可用原因)。"""
+    return dataset_status(settings, name, ('input',), '输入查询')
+
+
+def pre_input_status(settings, name):
+    """配棉要求取数（主单据 727 查询）能否使用。"""
+    return dataset_status(settings, name, ('pre', 'input'), '配棉要求取数')
+
+
+def pre_save_status(settings, name):
+    """配棉要求保存（主单据 727 动作脚本）能否使用。"""
     base, _ = totallink_config(settings)
     if not base:
         return False, '未配置 TotalLINK 地址'
-    conf = _section(feature_config(settings, name), 'input')
+    conf = _feature_section(settings, name, 'pre', 'save')
     if not str(conf.get('api') or '').strip():
-        return False, '未配置输入查询接口'
+        return False, '未配置配棉要求保存接口'
     if conf.get('dmCode') in (None, '') or conf.get('dmNum') in (None, ''):
-        return False, '输入查询模型编号配置不完整'
+        return False, '配棉要求保存模型编号配置不完整'
+    if conf.get('scriptType') is None:
+        return False, '配棉要求保存脚本类型配置不完整'
     return True, ''
+
+
+def pre_status(settings, name):
+    """配棉要求页签能否使用：取数与保存都可用才可用。"""
+    ok, reason = pre_input_status(settings, name)
+    if not ok:
+        return ok, reason
+    return pre_save_status(settings, name)
 
 
 def build_input_body(feature_conf, login_id, para):
     """组装 linkDMDatasetResult 的请求体（模型查询）。"""
-    conf = _section(feature_conf, 'input')
+    return build_dataset_body(_section(feature_conf, 'input'), login_id, para)
+
+
+def build_dataset_body(conf, login_id, para):
+    """按配置节（含 dmCode/dmNum）组装 linkDMDatasetResult 的请求体。"""
     return {
         'loginID': login_id,
         'par': {
@@ -176,19 +225,26 @@ def server_address(settings):
 
 
 def page_config(settings, name):
-    """注入页面的配置：确认按钮是否可用。
+    """注入页面的配置：确认按钮与配棉要求页签是否可用。
 
     除中文原因外再给一个稳定代号，页面按自己的语言显示。
     """
+    base, _ = totallink_config(settings)
     available, reason = confirm_status(settings, name)
     code = ''
     if not available:
-        base, _ = totallink_config(settings)
         code = 'no_base_url' if not base else 'no_submit_api'
+    pre_ok, pre_reason = pre_status(settings, name)
+    pre_code = ''
+    if not pre_ok:
+        pre_code = 'no_base_url' if not base else 'no_pre_config'
     return {
         'confirmEnabled': available,
         'confirmReason': '' if available else reason,
         'confirmReasonCode': code,
+        'preEnabled': pre_ok,
+        'preReason': '' if pre_ok else pre_reason,
+        'preReasonCode': pre_code,
     }
 
 
@@ -422,6 +478,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_calc(name)
         if name and action == 'input':
             return self._handle_input(name)
+        if name and action == 'preinput':
+            return self._handle_preinput(name)
+        if name and action == 'presave':
+            return self._handle_presave(name)
         if name and action == 'confirm':
             return self._handle_confirm(name)
         self._not_found()
@@ -492,6 +552,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_input(self, name):
         """用 URL 带来的 LinkToken 查询模型（默认 700），返回颜色行。"""
+        return self._dataset_query(name, ('input',), '输入查询', 'input.query',
+                                   empty_message='该任务单没有可计算的配色数据')
+
+    def _handle_preinput(self, name):
+        """查主单据 TMESMFGPLN10X#727，返回配棉要求的全部颜色行。
+
+        主单据没有颜色行时返回空行集（页面据此显示空表格），不算错误。
+        """
+        return self._dataset_query(name, ('pre', 'input'), '配棉要求取数', 'pre.query',
+                                   fail_prefix='读取配棉要求失败', empty_ok=True)
+
+    def _dataset_query(self, name, path, label, event, fail_prefix='查询任务单失败',
+                       empty_ok=False, empty_message=None):
+        """linkDMDatasetResult 转发的公共流程（输入查询与配棉要求取数共用）。"""
         origin = self.headers.get('Origin')
         if not origin_allowed(origin, self.headers.get('Host')):
             self.close_connection = True
@@ -504,9 +578,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = json.loads(raw.decode('utf-8'))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return self._bad_request(f'输入查询请求不是合法 JSON：{exc}')
+            return self._bad_request(f'{label}请求不是合法 JSON：{exc}')
         if not isinstance(request, dict):
-            return self._bad_request('输入查询请求必须是 JSON 对象')
+            return self._bad_request(f'{label}请求必须是 JSON 对象')
 
         login_id = str(request.get('loginID') or '').strip()
         if not login_id:
@@ -517,17 +591,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._bad_request('缺少 MFGNUM 或 MFBLIN')
 
         settings = self.server.settings
-        available, reason = input_status(settings, name)
+        available, reason = dataset_status(settings, name, path, label)
         if not available:
             return self._send_json({'isSuccess': 0, 'message': reason})
-        target, timeout = input_target(settings, name)
+        target, timeout = _api_target(settings, name, *path)
 
-        body_obj = build_input_body(feature_config(settings, name), login_id, params)
+        body_obj = build_dataset_body(_feature_section(settings, name, *path),
+                                      login_id, params)
         body = json.dumps(body_obj, ensure_ascii=False).encode('utf-8')
         started = time.time()
         try:
-            status, raw_resp = post_json_retry(target, body, timeout,
-                                               headers={'X-%s-Event' % name.capitalize(): 'input.query'})
+            status, raw_resp = post_json_retry(
+                target, body, timeout,
+                headers={'X-%s-Event' % name.capitalize(): event})
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return self._send_json({'isSuccess': 0,
                                     'message': f'无法连接 TotalLINK：{friendly_net_error(exc)}'})
@@ -545,16 +621,81 @@ class Handler(BaseHTTPRequestHandler):
         if str(data.get('isSuccess')).strip().lower() != 'true':
             code = data.get('data') if isinstance(data.get('data'), str) else ''
             message = LINK_ERROR_MESSAGES.get(code) or str(data.get('message') or '').strip() \
-                or f'查询任务单失败（HTTP {status}）'
+                or f'{fail_prefix}（HTTP {status}）'
             return self._send_json({'isSuccess': 0, 'status': status, 'code': code,
                                     'message': message})
 
         rows = extract_rows(data)
-        if not rows:
+        if not rows and not empty_ok:
             return self._send_json({'isSuccess': 0, 'status': status,
-                                    'message': '该任务单没有可计算的配色数据'})
+                                    'message': empty_message or f'{fail_prefix}（HTTP {status}）'})
         self._send_json({'isSuccess': 1, 'status': status, 'rows': rows,
                          'count': len(rows), 'runtime': round(time.time() - started, 1)})
+
+    # ---------- 配棉要求保存 ----------
+
+    def _handle_presave(self, name):
+        """配棉要求批量保存：rows 打包成 PREJSON，提交主单据 727 动作脚本（scriptType=4）。
+
+        rowData 恰好一个 PREJSON 键；Para 按模型参数顺序 MFGNUM、MFBLIN、YARNGRP。
+        """
+        origin = self.headers.get('Origin')
+        if not origin_allowed(origin, self.headers.get('Host')):
+            self.close_connection = True
+            return self._send_json({'isSuccess': 0, 'message': '拒绝来自其他网站的请求'},
+                                   HTTPStatus.FORBIDDEN)
+
+        raw = self._read_body()
+        if raw is None:
+            return
+        try:
+            request = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return self._bad_request(f'保存请求不是合法 JSON：{exc}')
+        if not isinstance(request, dict):
+            return self._bad_request('保存请求必须是 JSON 对象')
+
+        login_id = str(request.get('loginID') or '').strip()
+        if not login_id:
+            return self._bad_request('缺少登录凭据')
+
+        params = [str(request.get(key) or '').strip() for key in ('MFGNUM', 'MFBLIN', 'YARNGRP')]
+        if not params[0] or not params[1]:
+            return self._bad_request('缺少 MFGNUM 或 MFBLIN')
+
+        rows = request.get('rows')
+        if not isinstance(rows, list) or not rows:
+            return self._bad_request('缺少 rows（配棉要求的行数据）')
+        if not all(isinstance(row, dict) and row.get('MFMLIN') not in (None, '')
+                   for row in rows):
+            return self._bad_request('rows 每行必须是含 MFMLIN 的 JSON 对象')
+
+        settings = self.server.settings
+        available, reason = pre_save_status(settings, name)
+        if not available:
+            return self._send_json({'isSuccess': 0, 'message': reason})
+        target, timeout = _api_target(settings, name, 'pre', 'save')
+
+        module = self.server.features[name]
+        try:
+            body_obj = module.build_pre_submit(
+                _feature_section(settings, name, 'pre', 'save'), login_id, params, rows)
+            body = json.dumps(body_obj, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        except (ValueError, TypeError) as exc:
+            return self._bad_request(str(exc))
+
+        started = time.time()
+        try:
+            status, raw_resp = post_json(
+                target, body, timeout,
+                headers={'X-%s-Event' % name.capitalize(): 'pre.saved'})
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return self._send_json({'isSuccess': 0,
+                                    'message': f'无法连接 TotalLINK：{friendly_net_error(exc)}'})
+
+        result = interpret_response(status, raw_resp)
+        result['runtime'] = round(time.time() - started, 1)
+        self._send_json(result)
 
     # ---------- 确认回传 ----------
 

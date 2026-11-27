@@ -10,7 +10,7 @@
 
 ## 1. 背景
 
-TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上的 BT8 页面。页面接收该行带来的输入数据与登录凭据，算完由操作员选定一个方案，确认后把**全部方案**以 JSON 回传给 TotalLINK，由服务端模型解析落库。
+TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上的 BT8 页面。页面接收该行带来的登录凭据与三个业务参数（`MFGNUM/MFBLIN/YARNGRP`），自行查模型 700 取输入、算完由操作员选定一个方案，确认后把**全部方案**以 JSON 回传给 TotalLINK，由服务端模型解析落库。
 
 当前实现（独立服务器 8765 + 单页 HTML）已经具备计算、环形排布交互与本地确认；本规格要把它改造成带路由、带配置、带回传的环境级服务。
 
@@ -34,10 +34,10 @@ TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上�
 | GET | `/favicon.ico` | 204 |
 | 其他 | — | 404，JSON `{"isSuccess":0,"message":"页面不存在"}` |
 
-从 TotalLINK 打开的完整地址：
+从 TotalLINK 打开的地址（唯一契约，参数见第 4 节）：
 
 ```
-http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编码 JSON 数组>&rowData=<URL 编码 JSON 对象>
+http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh
 ```
 
 旧的 `/`（直接返回页面）与 `/api/calc` 不再保留；页面与接口都按功能名命名，新增功能时不需要动已有路由。
@@ -96,24 +96,29 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 
 ## 4. URL 入参契约
 
+打开页面的 URL 只有这一种形式：
+
+```
+http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh
+```
+
 | 参数 | 必填 | 内容 | 说明 |
 |---|---|---|---|
-| `data` | 否 | 输入 JSON | 结构与本仓库测试用例一致：`{"xmin","xmax","seed","maxtime","data":[{"MFMLIN","MFMDES","MFMSHO","MATRATCALC","PRIORITY","POSITION"}]}`；也接受只给颜色数组。**不传时**页面用 `MFGNUM/MFBLIN/YARNGRP` 调本地 `/api/bt8/input`，由服务端查模型 700（`linkDMDatasetResult`）取颜色 |
 | `loginID` | 是 | LinkToken | 回传时原样放进请求体顶层同名字段；页面不显示、不写日志 |
-| `para` | 是 | 模型参数数组的 JSON 字符串 | 对应 TotalLINK 的 `par.dm.Para`，没有参数传 `[]` |
-| `rowData` | 否 | 业务列对象的 JSON 字符串 | 例：`{"PLANJSON":""}`；省略时页面默认 `{"PLANJSON": ""}`，回传 801 时由服务端填入方案 JSON |
-| `MFGNUM` / `MFBLIN` / `YARNGRP` | 否 | 模型行直接给的三个业务参数 | 牵伸结果处理模型 801 的 Para 顺序；三者齐全且没有 `para` 时组成 `Para = [MFGNUM, MFBLIN, YARNGRP]`，显式 `para` 优先 |
+| `MFGNUM` | 是 | 生产任务单号 | 与 `MFBLIN`、`YARNGRP` 一起就是模型 801 的 Para 顺序 |
+| `MFBLIN` | 是 | 任务单行号 | |
+| `YARNGRP` | 是（键必须存在，值可为空） | 纱线组/配料组 | 代码用「键是否存在」判断三个参数齐不齐，空组也要写 `YARNGRP=` |
 | `lan` | 否 | 界面语言：`zh` 中文，`vie` 越南语 | 优先级高于浏览器本地记住的选择，只作用于本次打开；不带或无法识别时沿用本地记住的语言，首次打开默认越南语 |
 
+约定：
+
+- 页面打开后立即用 `MFGNUM/MFBLIN/YARNGRP` 调 `POST /api/bt8/input`，由本地服务查模型 700（`linkDMDatasetResult`）取颜色与色比；取到后进入平台模式（只读 + 可回传）并自动计算一次，取不到给「重新读取任务单」重试入口，不退回本地计算。
+- `Para` 与 `rowData` **由页面自己生成，不出现在 URL 里**：`Para = [MFGNUM, MFBLIN, YARNGRP]`，`rowData = {"PLANJSON": ""}`（回传 801 时由服务端把空值键填成方案 JSON）。`loginID` 同样只是回传时原样带上。
+- 缺 `loginID` 或 `MFGNUM`/`MFBLIN` 为空（或 `YARNGRP` 键缺失）时，页面按本地调试模式打开：可编辑、可增删颜色、不回传，配棉要求页签禁用并说明原因。
+- `xmin / xmax / maxtime / seed` **永不出现在 URL 里**。页面上保留默认值 `1.03 / 3.5 / 30 / 0`，允许操作员修改。
+- 旧链接里的 `data` / `para` / `rowData`（JSON 或 URL-safe Base64）仍能解析、不报错，但只在三个业务参数缺失时生效；带三个业务参数时一律忽略。这三个参数不再写进规格、样例或 TotalLINK 模型行的链接。
+
 > BROSDEV 环境的 `page_server` 超时配置为 120 秒：`linkDMGridRowSubmit` 在迁移版上实测约 50 秒返回（含配额预检等待），30 秒会超时。
->
-> `data` / `para` / `rowData` 三个 JSON 参数也接受 **URL-safe Base64**（`-` `_`，可省略 `=` 补位）：先按 JSON 解析，失败再按 Base64 解码。URL 里带中文或 `&`/`#`/`+` 时用 Base64 比百分号转义更短更稳。
-
-`rowData` 的填充约定：**值为空字符串的那个键由程序填入方案 JSON**。空值键必须恰好一个；零个或多个都按配置错误处理，在页面上直接报错，不猜。
-
-`xmin / xmax / maxtime / seed` **永不出现在 URL 里**。页面上保留默认值 `1.03 / 3.5 / 30 / 0`，允许操作员修改。
-
-`data` 传入后自动计算一次；不再需要 `autocalc` 参数。
 
 ---
 
@@ -121,15 +126,17 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 
 ### 5.1 只读与可改
 
-带 `data` 打开时：
+按第 4 节的契约 URL 打开、模型 700 取到输入后进入平台模式：
 
 - 行号（`MFMLIN`）、简称（`MFMSHO`）、色比（`MATRATCALC`）**只读**，用 `readonly` 而不是 `disabled`，方便操作员复制核对。
-- 隐藏「添加颜色」与每行的删除按钮，颜色行数固定为传入条数。
+- 隐藏「添加颜色」与每行的删除按钮，颜色行数固定为模型 700 返回的条数。
 - `PRIORITY`（优先）与 `POSITION`（固定桶位）**可改**——这是操作员唯一能调的两个输入。
 - 搜索设置（`xmin/xmax/maxtime/seed`）可改，默认折叠，改动后需重新点「开始计算」。
 - 改过 `PRIORITY/POSITION` 或搜索参数后，不自动重算；「开始计算」按钮始终可用。
 
-不带 `data` 打开（本地调试）：维持现有行为，所有字段可编辑、可增删颜色行。
+取数期间平台模式尚未生效（输入暂时可编辑）；取到后自动切到只读并计算一次，取数失败则保持可编辑并给出重试入口。
+
+不带任务单参数打开（本地调试）：维持现有行为，所有字段可编辑、可增删颜色行。
 
 ### 5.2 计算
 
@@ -144,7 +151,7 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 - 合计行只含配棉比与混预。
 - 保存：校验混预/条搭根数为非负数字（空按 0），非法值点名列出问题行；通过后全量行经 `/api/bt8/presave` 提交；失败保留编辑内容可再点保存重试。
 - 保存成功：自动重取牵伸计算输入（700）刷新颜色与色比、清空旧方案、切回配色页签，**不自动开始计算**。
-- 非平台模式（缺 loginID/任务单参数）或配置缺 `pre` 节时页签禁用并提示原因（`preEnabled` / `preReasonCode`）；zh/vi 文案随页签整块重绘。
+- 非平台模式（缺 `loginID`，或 `MFGNUM/MFBLIN/YARNGRP` 三个参数不齐、700 输入还没取到）或配置缺 `pre` 节时页签禁用并提示原因（`preEnabled` / `preReasonCode`）；zh/vi 文案随页签整块重绘。
 
 ---
 
@@ -192,7 +199,7 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 ```json
 {
   "loginID": "<token>",
-  "para": ["..."],
+  "para": ["<MFGNUM>", "<MFBLIN>", "<YARNGRP>"],
   "rowData": { "PLANJSON": "" },
   "payload": {
     "isSuccess": 1,
@@ -210,6 +217,7 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 }
 ```
 
+- `para` 与 `rowData` 由页面按 URL 的三个业务参数生成（`[MFGNUM, MFBLIN, YARNGRP]` 与 `{"PLANJSON": ""}`），不从 URL 读取；`rowData` 的唯一空值键由服务端填入方案 JSON。
 - `results` 是**全部方案**，按界面顺序；每个方案是 `bt8.linkrun` 原始字段，只额外补一个 `rank`（1 起）。
 - 不再为确认的方案加 `confirmed` 布尔——`rank` + `confirmedRank` 已经足够，避免两处真相。
 - 方案对象里保留 `assign` 与 `colors`，服务端需要完整排布与配色明细。
@@ -222,7 +230,8 @@ http://127.0.0.1:8765/bt8?data=<URL 编码 JSON>&loginID=<token>&para=<URL 编�
 {
   "loginID": "<token>",
   "par": {
-    "dm": { "dmCode": "TMESMFGPLN10X727X", "dmNum": 801, "Para": ["..."] },
+    "dm": { "dmCode": "TMESMFGPLN10X727X", "dmNum": 801,
+            "Para": ["<MFGNUM>", "<MFBLIN>", "<YARNGRP>"] },
     "scriptType": 4,
     "rowData": { "PLANJSON": "<7.2 的 payload 序列化成字符串>" }
   }
@@ -306,9 +315,9 @@ python page_server.py --no-open
 |---|---|
 | 缺 `settings.json` 或 `totallink.base_url` 为空 | 计算正常；确认按钮禁用，提示「未配置 TotalLINK 地址」 |
 | 缺 `loginID` | 确认按钮禁用，提示「缺少登录凭据」 |
-| `para` 不是 JSON 数组 | 打开页面时表单区报错，不进入只读模式 |
-| `rowData` 空值键数量 ≠ 1 | 同上 |
-| `data` 解析失败 | 提示并回退到本地保存的输入（现有行为） |
+| `MFGNUM`/`MFBLIN` 为空或 `YARNGRP` 键缺失 | 按本地调试模式打开（可编辑、不回传）；配棉要求页签禁用并提示缺任务单参数 |
+| 旧链接的 `para` 不是 JSON 数组 / `rowData` 空值键数量 ≠ 1 | 只有三个业务参数缺失时才会读到：表单区报错，不进入平台模式 |
+| 旧链接的 `data` 解析失败 | 表单区报错并回退到本地保存的输入（只有旧链接会走到） |
 | 计算服务不可达 | 现有提示不变 |
 | 输入查询失败（网络/无权限/任务单无配色） | 表单区显示原因与「重新读取任务单」，不退回本地计算；连接层抖动由服务端自动重试一次 |
 | 回传网络失败 / 超时 | 「无法连接 TotalLINK：…」+「重试回传」，不锁定 |
@@ -338,15 +347,16 @@ python page_server.py --no-open
 沿用 `unittest`，起本地服务（端口 0）与一个假的 TotalLINK 上游：
 
 - 路由：`/` 302 到 `/bt8`；`/bt8` 200 且含页面标题；`/api/bt8/calc` 返回契约；未知路径 404。
-- 只读：带 `data` 时 HTML/脚本进入只读态（可用断言检查页面里的只读开关），不带时可编辑。
-- 确认：`rowData` 空值键被填入 JSON；`para` 进入 `par.dm.Para`；`scriptType` 与 `dmNum` 来自配置。
+- URL 契约：`loginID + MFGNUM/MFBLIN/YARNGRP` 就能生成 `Para` 与 `{"PLANJSON": ""}`，旧参数被忽略且不报错；`YARNGRP` 空值键必须存在（Node 可用时抽出 `readUrlContext` 做逻辑验证，否则做源码断言）。
+- 只读：最小 URL（三个业务参数，假上游返回 700 数据）时页面进入平台模式；不带参数时可编辑。
+- 确认：页面生成的 `rowData` 空值键被填入 JSON；`Para` 进入 `par.dm.Para`；`scriptType` 与 `dmNum` 来自配置。
 - 判定：假上游返回 `{"isSuccess":"true"}` 判成功；`"false"` + `InvalidLinkToken` 判失败；`action=prevent` 判失败。
 - 安全：外站 `Origin` 403；缺 `loginID` 400/拒绝。
 - 配置：`settings.json` 缺失时计算仍可用、确认被禁用。
 
 ### 10.2 手工验收
 
-1. 按 `http://127.0.0.1:8765/bt8?data=…&loginID=…&para=[]&rowData={"PLANJSON":""}` 打开：自动算出方案，行号/简称/色比灰化只读，优先与桶位可点。
+1. 按 `http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh` 打开：先显示「读取任务单」，取到 700 输入后自动算出方案，行号/简称/色比灰化只读，优先与桶位可点，配棉要求页签可点。
 2. 改一个 `POSITION` 后点计算，结果随之变化。
 3. 选一个方案点「确认方案 N」：TotalLINK 侧收到 `PLANJSON`，内容是全部方案 JSON，`confirmedRank` 指向所选方案，`results[i].rank` 与界面行号一致。
 4. 再点另一个方案的「改为确认此方案」：重新回传，`confirmedRank` 变为新方案，旧方案不再带确认语义。

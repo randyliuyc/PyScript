@@ -4,6 +4,7 @@ page_server + bt8 页面功能的接口测试
 
 对照 docs/specs/bt8-page-totallink.md 第 10.1 节：
 - 路由：/ 302 到 /bt8；/bt8 与 /bt8/ 返回页面；/api/bt8/calc 契约；未知路径 404
+- URL 契约：loginID + MFGNUM/MFBLIN/YARNGRP 就够；Para 与 {"PLANJSON": ""} 由页面生成
 - 只读：页面里带只读开关（state.platform），平台模式下加 readonly 并隐藏增删
 - 确认：rowData 空值键被填入 JSON、para 进入 par.dm.Para、dmNum/scriptType 来自配置
 - 判定：isSuccess 字符串 true 判成功；false + InvalidLinkToken 判失败；action=prevent 判失败
@@ -12,14 +13,16 @@ page_server + bt8 页面功能的接口测试
 
 运行：
     python -m unittest test_bt8_page -v
-依赖：numpy、scipy
+依赖：numpy、scipy；装了 node 时额外做一条 readUrlContext 的逻辑验证，没有则跳过
 """
 import contextlib
 import io
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import unittest
@@ -61,6 +64,30 @@ FEATURE_CONF = {
         },
     },
 }
+
+
+# 把页面里的 readUrlContext 抽出来在 node 里跑，验证 URL 契约时不需要浏览器。
+# 页面脚本用到的 parseParamJSON 只服务于旧链接分支，这里给一个 JSON.parse 兜底。
+READ_URL_CONTEXT_JS = r"""
+const fs = require('fs');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+function extract(name){
+  const start = html.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('function not found: ' + name);
+  let depth = 0;
+  for (let i = html.indexOf('{', start); i < html.length; i++) {
+    if (html[i] === '{') depth++;
+    else if (html[i] === '}' && --depth === 0) return html.slice(start, i + 1);
+  }
+  throw new Error('unbalanced braces: ' + name);
+}
+const ctx = new Function('location', 'parseParamJSON', 'b64decode',
+  extract('readUrlContext') + '\nreturn readUrlContext();')(
+    {search: process.argv[2] || ''},
+    s => { try { return JSON.parse(s); } catch (_) { return null; } },
+    s => s);
+process.stdout.write(JSON.stringify(ctx));
+"""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -290,24 +317,92 @@ class PageServerTests(unittest.TestCase):
         self.assertIn('refs.addColor.hidden = state.platform;', page)
         self.assertIn("const del = state.platform ? '' :", page)
 
-    def test_page_accepts_named_para_params(self):
-        """模型行直接给 MFGNUM/MFBLIN/YARNGRP 时，页面按此顺序组成 Para（801 的参数序）。"""
+    def test_minimal_url_is_the_only_contract(self):
+        """三个业务参数就够：Para 与 rowData 由页面生成，旧参数不再读取。"""
         page = self.page()
-        for key in ('MFGNUM', 'MFBLIN', 'YARNGRP'):
-            self.assertIn(key, page)
-        self.assertIn('ctx.para = namedPara;', page)
-        # YARNGRP 允许为空，三个参数只要都出现就算有效
-        self.assertIn('namedKeys.every(k => q.has(k))', page)
+        body = page[page.index('function readUrlContext'):page.index('function setRunmeta')]
+        self.assertIn("const namedKeys = ['MFGNUM', 'MFBLIN', 'YARNGRP'];", body)
+        # YARNGRP 允许为空，三个参数只要键都出现就算有效
+        self.assertIn('namedKeys.every(k => q.has(k))', body)
+        self.assertIn('ctx.inputParams = namedPara;', body)
+        self.assertIn('ctx.para = namedPara;', body)
+        self.assertIn("ctx.rowData = {PLANJSON: ''};", body)
+        # 三个业务参数齐全时先返回，旧参数（data/para/rowData）不再读取
+        self.assertLess(body.index('if (hasNamed) {'), body.index("q.get('data')"))
+
+    def test_init_fetches_model_700_for_minimal_url(self):
+        """有任务单参数就取 700（不再要求 data），取到后进入平台模式。"""
+        page = self.page()
+        init = page[page.index('(function init(){'):]
+        self.assertIn('if (state.ctx.inputParams) {\n    loadRemoteInput();', init)
+        self.assertLess(init.index('if (state.ctx.inputParams) {'),
+                        init.index('if (state.ctx.dataValid) {'))
+        self.assertIn('state.platform = state.ctx.paraValid && state.ctx.rowDataValid;', page)
+
+    def test_confirm_body_uses_page_generated_params(self):
+        """回传的 para/rowData 取页面生成的上下文，不读 URL 里的旧参数。"""
+        page = self.page()
+        body = page[page.index('function confirmBody'):page.index('function renderConfirmControl')]
+        self.assertIn('para: state.ctx.para,', body)
+        self.assertIn('rowData: state.ctx.rowData,', body)
+
+    def read_url_context(self, search):
+        """抽出页面里的 readUrlContext，在 node 里跑一遍，不需要浏览器。"""
+        out = subprocess.run(
+            [shutil.which('node'), '-e', READ_URL_CONTEXT_JS,
+             bt8_page.PAGE_FILE, search],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_minimal_url_context_logic(self):
+        """最小 URL 只带登录凭据与三个业务参数：直接得到平台模式所需的 Para/rowData。"""
+        ctx = self.read_url_context(
+            '?loginID=tok&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh')
+        self.assertEqual(ctx['inputParams'], ['SFAA250700009', '120', ''])
+        self.assertEqual(ctx['para'], ['SFAA250700009', '120', ''])
+        self.assertEqual(ctx['rowData'], {'PLANJSON': ''})
+        self.assertTrue(ctx['paraValid'])
+        self.assertTrue(ctx['rowDataValid'])
+        self.assertFalse(ctx['dataValid'])   # 最小 URL 不带 data
+        self.assertEqual(ctx['errors'], [])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_legacy_url_params_ignored_when_task_params_present(self):
+        """旧参数不报错，但带三个业务参数时一律忽略，可回传参数以业务参数为准。"""
+        ctx = self.read_url_context(
+            '?loginID=tok&MFGNUM=1&MFBLIN=2&YARNGRP=&para=%5B%22x%22%5D'
+            '&rowData=%7B%22OTHER%22%3A%22%22%7D&data=%5B%5D')
+        self.assertEqual(ctx['para'], ['1', '2', ''])
+        self.assertEqual(ctx['rowData'], {'PLANJSON': ''})
+        self.assertEqual(ctx['errors'], [])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_yarn_grp_key_must_exist(self):
+        """YARNGRP 值可为空，但键必须存在；缺键退回本地调试模式且不报错。"""
+        ctx = self.read_url_context('?loginID=tok&MFGNUM=SFAA250700009&MFBLIN=120')
+        self.assertIsNone(ctx['inputParams'])
+        self.assertFalse(ctx['paraValid'])
+        self.assertEqual(ctx['errors'], [])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_legacy_url_still_opens(self):
+        """旧链接（data+para+rowData）仍能解析、不报错，只是不再文档化。"""
+        ctx = self.read_url_context(
+            '?loginID=tok&data=%5B%7B%22MFMLIN%22%3A10%7D%5D'
+            '&para=%5B%22p1%22%5D&rowData=%7B%22PLANJSON%22%3A%22%22%7D')
+        self.assertTrue(ctx['dataValid'])
+        self.assertEqual(ctx['data'], {'data': [{'MFMLIN': 10}]})
+        self.assertEqual(ctx['para'], ['p1'])
+        self.assertTrue(ctx['paraValid'])
+        self.assertEqual(ctx['errors'], [])
 
     def test_page_offers_input_retry(self):
         """输入取不到时给重试入口，不退回本地计算。"""
         page = self.page()
         self.assertIn('重新读取任务单', page)
         self.assertIn('retry.addEventListener', page)
-
-    def test_page_defaults_row_data(self):
-        """URL 不带 rowData 时按约定用 {"PLANJSON": ""}。"""
-        self.assertIn("ctx.rowData = {PLANJSON: ''};", self.page())
 
     def test_page_reports_confirm_available(self):
         self.assertIn('"confirmEnabled": true', self.page())

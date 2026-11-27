@@ -8,6 +8,26 @@
 - 配置：仓库根目录 `settings.json`
 - 功能模块：`BROTEX/bt8_page.py` + `BROTEX/bt8_page.html`
 
+## 打开方式（从 TotalLINK 打开）
+
+TotalLINK 模型行的链接按钮只带登录凭据、三个业务参数和可选的界面语言：
+
+```
+http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh
+```
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `loginID` | 是 | TotalLINK 的登录凭据（LinkToken），取数与确认时原样转发；页面不显示、不写日志 |
+| `MFGNUM` / `MFBLIN` / `YARNGRP` | 是 | 任务单号、行号、纱线组。页面用它们调模型 700 取颜色与色比，并直接组成回传的 `Para`；`YARNGRP` 可以没有值，但 `YARNGRP=` 这个键必须写 |
+| `lan` | 否 | `zh` 中文 / `vie` 越南语，只作用于这一次打开 |
+
+页面读任务单（700）成功后自动进入平台模式：输入只读、自动算一次、配棉要求页签可点。
+确认时 `rowData` 由页面生成成 `{"PLANJSON": ""}`，方案 JSON 由服务端填入。
+URL 里**不再需要** `data`、`para`、`rowData`：旧链接仍能打开，但这三个参数只在缺少任务单参数时才被读取。
+
+不带参数打开 `http://127.0.0.1:8765/bt8` 是本地调试模式：可编辑、可增删颜色，不回传。
+
 ## 1. 安装依赖（Windows）
 
 需要 Python 3 和 `numpy`、`scipy`：
@@ -48,8 +68,8 @@ venv\Scripts\python.exe -m pip install numpy scipy
 URL 上可以带 `lan` 参数指定**本次打开**的语言，优先级高于本地记住的选择：
 
 ```
-http://<地址>:8765/bt8?...&lan=zh    中文
-http://<地址>:8765/bt8?...&lan=vie   越南语
+http://<地址>:8765/bt8?loginID=<loginID>&MFGNUM=…&MFBLIN=…&YARNGRP=&lan=zh    中文
+http://<地址>:8765/bt8?loginID=<loginID>&MFGNUM=…&MFBLIN=…&YARNGRP=&lan=vie   越南语
 ```
 
 `lan` 只影响这一次打开，不会改掉浏览器里记住的选择；不带或无法识别时沿用本地记住的语言

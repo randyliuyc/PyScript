@@ -1,0 +1,1066 @@
+<?xml version="1.0"?>
+<SysDataModelXML xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ModelCode>TMESMFGPLN10X</ModelCode>
+  <ModelNum>727</ModelNum>
+  <ModelDesc>新工艺要求</ModelDesc>
+  <KeyWords />
+  <DataMineCode />
+  <FunctionCode />
+  <ChartType />
+  <SQLScript>--LINKNOGROUP
+--LINKREFRESH
+--LINKLOADDATAIMMEDIATE
+--LINKDATAMINEOVERVIEW,H,40,NOAUTOREFRESH
+
+DECLARE @MFGNUM VARCHAR(30) = '{0}';--SFAG251200001
+DECLARE @MFBLIN INT =0{1};--10
+DECLARE @YARNGRP VARCHAR(30) = '{2}';
+DECLARE @TOLKZ DECIMAL(18,2);
+
+SELECT @TOLKZ = SUM(GRPQTY * GRPBAS)
+FROM   MFGOPD
+WHERE  MFGNUM = @MFGNUM
+       AND MFBLIN = @MFBLIN
+       AND YARNGRP = @YARNGRP
+       AND OPDTYP = 'MATGRP'  
+
+-- 未填写条子克重时
+IF @TOLKZ = 0 SET @TOLKZ = 160;
+
+SELECT M.MFMLIN
+  , M.OPECOD
+  , M.CPNITMNO
+  , I.ITMNAM + I.ITMNAM1 ITMNAM
+  , M.CPNITMVER
+  , M.CPNLOT
+  , M.CPNSUBLOT
+  , CAST(M.MATRAT AS DECIMAL(18, 2)) MATRAT
+  , M.REMARK
+  , CAST(IIF(M.MATRATHY=0,NULL,M.MATRATHY) AS DECIMAL(18, 2)) MATRATHY
+  , 0 MATRATGY
+  , M.MATPOS 
+  , 0 MATRATTD
+  , IIF(M.TDGS=0,NULL,M.TDGS) TDGS
+  , CAST(D.GRPBAS AS DECIMAL(18,2)) TDKZ 
+  , @TOLKZ  LINKROWIDTOLKZ 
+FROM MFGMAT M
+LEFT JOIN ITM I
+  ON M.CPNITMNO = I.ITMNO
+LEFT JOIN MFGOPD D
+  ON M.MFGNUM=D.MFGNUM 
+ AND M.MFBLIN=D.MFBLIN
+ AND M.YARNGRP=D.YARNGRP
+ AND M.OPECOD=D.OPECOD 
+ AND D.OPDTYP='MATGRP'
+WHERE M.MFGNUM = @MFGNUM
+  AND M.MFBLIN = @MFBLIN
+  AND M.YARNGRP = @YARNGRP
+ORDER BY M.MFMLIN</SQLScript>
+  <SQLUpdateScript>--LINKEDITMODE
+--LINKSAVEONENTERKEY 
+DECLARE @MFGNUM VARCHAR(30) = '{0}';
+DECLARE @MFBLIN INT =0{1};
+DECLARE @YARNGRP VARCHAR(30) = '{2}'; 
+UPDATE MFGMAT SET MATRATHY=0#MATRATHY#
+                 ,TDGS=0#TDGS#
+                 ,MATPOS='#MATPOS#'
+WHERE MFGNUM=@MFGNUM
+  AND MFBLIN=@MFBLIN
+  AND YARNGRP=@YARNGRP
+  AND MFMLIN=0#MFMLIN#</SQLUpdateScript>
+  <Ret1>0</Ret1>
+  <Ret2>0</Ret2>
+  <Ret3>0</Ret3>
+  <Ret4>0</Ret4>
+  <Ret5>0</Ret5>
+  <UseParameter>true</UseParameter>
+  <ConnString>LINK01</ConnString>
+  <ModuleCode />
+  <ParaLabel01>MFGNUM</ParaLabel01>
+  <ParaType01>STR</ParaType01>
+  <ParaSearchCode01 />
+  <ParaDefVal01 />
+  <ParaLabel02>MFBLIN</ParaLabel02>
+  <ParaType02>STR</ParaType02>
+  <ParaSearchCode02 />
+  <ParaDefVal02 />
+  <ParaLabel03>YARNGRP</ParaLabel03>
+  <ParaType03>STR</ParaType03>
+  <ParaSearchCode03 />
+  <ParaDefVal03 />
+  <ParaLabel04 />
+  <ParaType04 />
+  <ParaSearchCode04 />
+  <ParaDefVal04 />
+  <ParaLabel05 />
+  <ParaType05 />
+  <ParaSearchCode05 />
+  <ParaDefVal05 />
+  <ParaLabel06 />
+  <ParaType06 />
+  <ParaSearchCode06 />
+  <ParaDefVal06 />
+  <ParaLabel07 />
+  <ParaType07 />
+  <ParaSearchCode07 />
+  <ParaDefVal07 />
+  <ParaLabel08 />
+  <ParaType08 />
+  <ParaSearchCode08 />
+  <ParaDefVal08 />
+  <ParaLabel09 />
+  <ParaType09 />
+  <ParaSearchCode09 />
+  <ParaDefVal09 />
+  <ParaLabel10 />
+  <ParaType10 />
+  <ParaSearchCode10 />
+  <ParaDefVal10 />
+  <SQLNew />
+  <SQLRemove />
+  <SQLClear>-- 配棉要求前置录入批量保存（bt8 页面 linkDMGridRowSubmit，rowData.PREJSON = 行数组）
+-- 空载荷守卫：运行器清除/刷新路径误触发时不做任何 UPDATE
+DECLARE @MFGNUM VARCHAR(30) = '{0}';
+DECLARE @MFBLIN INT = 0{1};
+DECLARE @YARNGRP VARCHAR(30) = '{2}';
+DECLARE @JSON VARCHAR(MAX) = '#PREJSON#';
+
+IF ISNULL(@JSON, '') = '' RETURN;
+
+;WITH PRE AS (
+  SELECT CAST(v.MFMLIN AS INT) MFMLIN,
+         CAST(ISNULL(v.MATRATHY, 0) AS DECIMAL(9,6)) MATRATHY,
+         CAST(ISNULL(v.TDGS, 0) AS SMALLINT) TDGS
+  FROM OPENJSON(@JSON) j
+  CROSS APPLY OPENJSON(j.value) WITH (MFMLIN INT '$.MFMLIN', MATRATHY DECIMAL(9,6) '$.MATRATHY', TDGS SMALLINT '$.TDGS') v
+)
+UPDATE M
+SET M.MATRATHY = P.MATRATHY, M.TDGS = P.TDGS
+FROM MFGMAT M
+JOIN PRE P ON M.MFGNUM = @MFGNUM AND M.MFBLIN = @MFBLIN
+          AND M.YARNGRP = @YARNGRP AND M.MFMLIN = P.MFMLIN;
+
+SELECT N'配棉要求已保存 / Đã lưu yêu cầu phối bông' RPTMSG, 1 RPTSTA;</SQLClear>
+  <H5List />
+  <H5Detail />
+  <H5Edit />
+  <H5Chart />
+  <H5MaxLines>0</H5MaxLines>
+  <AllDataTreatTitle />
+  <H5NewRec />
+  <H5Para />
+  <H5AttPara />
+  <CallFunction />
+  <JavaScript />
+  <H5GridHeader />
+  <H5GridDetail />
+  <ImageFile>#LINKRES#50</ImageFile>
+  <ListPrint />
+  <MD5HASH>06b49c4c70038acb9c39e323d0815b5d</MD5HASH>
+  <ModelSetting>{
+    "DataScript": {
+        "UpdateScript": {
+            "EditCols": [
+                "MATRATHY",
+                "TDGS",
+                "MATPOS"
+            ]
+        }
+    },
+ "ColumnWidth":[{"MFMLIN":40}],
+  "WindowSize": [0.98, 0.95]
+}</ModelSetting>
+  <ShowInMenu>false</ShowInMenu>
+  <SysModelFlag>false</SysModelFlag>
+  <CubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ALLQTYSTU</COLNAME>
+      <CAPTION>Allocated Inventory Quantity</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ALLQTYSTU</COLNAME>
+      <CAPTION>Số lượng tồn kho phân phối</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ALLQTYSTU</COLNAME>
+      <CAPTION>Số lượng tồn kho phân bổ</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>AVAQTYSTU</COLNAME>
+      <CAPTION>Reference Allocation Number</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>AVAQTYSTU</COLNAME>
+      <CAPTION>Số lượng phân phối dự kiến</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>AVAQTYSTU</COLNAME>
+      <CAPTION>Số phân bổ tham khảo</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>BOMQTY</COLNAME>
+      <CAPTION />
+      <COLTYPE>COLFORMAT</COLTYPE>
+      <COLFORMAT>P</COLFORMAT>
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>BOMQTY</COLNAME>
+      <CAPTION>Calculation Ratio</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>BOMQTY</COLNAME>
+      <CAPTION>Tính tỉ lệ</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>BOMQTY</COLNAME>
+      <CAPTION>Tỉ lệ tính toán</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMNO</COLNAME>
+      <CAPTION>Material Code</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMNO</COLNAME>
+      <CAPTION>Mã số tài liệu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMNO</COLNAME>
+      <CAPTION>物料编码</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMNO</COLNAME>
+      <CAPTION>Mã vật liệu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMVER</COLNAME>
+      <CAPTION>Product Name/Color Code</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMVER</COLNAME>
+      <CAPTION>Sản phẩm/mã màu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMVER</COLNAME>
+      <CAPTION>品名</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNITMVER</COLNAME>
+      <CAPTION>Tên sản phẩm/Mã màu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNLOT</COLNAME>
+      <CAPTION>Material Batch Number</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNLOT</COLNAME>
+      <CAPTION>Số lô vật liệu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNLOT</COLNAME>
+      <CAPTION>物料批号</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNLOT</COLNAME>
+      <CAPTION>Số lô Vật liệu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNSUBLOT</COLNAME>
+      <CAPTION>Material Sub-batch Number</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNSUBLOT</COLNAME>
+      <CAPTION>Số lô phụ vật liệu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNSUBLOT</COLNAME>
+      <CAPTION>物料子批号</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CPNSUBLOT</COLNAME>
+      <CAPTION>Số lô Con của Vật liệu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CRETIM</COLNAME>
+      <CAPTION>Thời gian lập</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>CREUSR</COLNAME>
+      <CAPTION>Người lập</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>DEXQTYSTU</COLNAME>
+      <CAPTION>Quantity to Convert</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>DEXQTYSTU</COLNAME>
+      <CAPTION>Số lượng cần chuyển</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>DEXQTYSTU</COLNAME>
+      <CAPTION>Số lượng Cần chuyển đổi</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ITMNAM</COLNAME>
+      <CAPTION>Chinese Name</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ITMNAM</COLNAME>
+      <CAPTION>Tên tiếng trung</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ITMNAM</COLNAME>
+      <CAPTION>中文名称</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>ITMNAM</COLNAME>
+      <CAPTION>Tên Tiếng Trung</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKAPPRMATRATGY</COLNAME>
+      <CAPTION />
+      <COLTYPE>COLFORMAT</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA>[MATRAT] - [MATRATHY] - [MATRATTD]</FORMULA>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKAPPRROW</COLNAME>
+      <CAPTION>Line Style</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKAPPRROW</COLNAME>
+      <CAPTION>Mẫu hàng</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKAPPRROW</COLNAME>
+      <CAPTION>Kiểu dáng dòng</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMPARA01</COLNAME>
+      <CAPTION>任务单号</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMPARA02</COLNAME>
+      <CAPTION>任务行</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMPARA03</COLNAME>
+      <CAPTION>纱线分组</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMTITLE</COLNAME>
+      <CAPTION>Thành phần vật liệu kéo sợi màu-mfgmat</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMTITLE</COLNAME>
+      <CAPTION />
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKRESERVE_DMTITLE</COLNAME>
+      <CAPTION>Thành phần vật liệu - MFGMAT</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKROWIDDOCGRP</COLNAME>
+      <CAPTION>Yarn Group</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKROWIDDOCGRP</COLNAME>
+      <CAPTION>Nhóm sợi</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKROWIDDOCGRP</COLNAME>
+      <CAPTION>Nhóm sợi</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKSUB10_XMFGNUM</COLNAME>
+      <CAPTION>Transfer Order Number</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKSUB10_XMFGNUM</COLNAME>
+      <CAPTION>Chuyển mã số đơn</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>LINKSUB10_XMFGNUM</COLNAME>
+      <CAPTION>Số Đơn chuyển đổi</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATPOS</COLNAME>
+      <CAPTION>位置</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRAT</COLNAME>
+      <CAPTION>Color Percentage (%)</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRAT</COLNAME>
+      <CAPTION>Tỉ lệ màu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRAT</COLNAME>
+      <CAPTION>色比</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRAT</COLNAME>
+      <CAPTION>Tỉ lệ màu (%) </CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRATGY</COLNAME>
+      <CAPTION />
+      <COLTYPE>COLFORMAT</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA>ROUND([MATRAT] - [MATRATHY] - [MATRATTD],2)</FORMULA>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRATGY</COLNAME>
+      <CAPTION>新工艺</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRATHY</COLNAME>
+      <CAPTION>混预</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRATTD</COLNAME>
+      <CAPTION />
+      <COLTYPE>COLFORMAT</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA>round( [TDGS]*[TDKZ]/[LINKROWIDTOLKZ]*100 , 2 )</FORMULA>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MATRATTD</COLNAME>
+      <CAPTION>条搭</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MFMLIN</COLNAME>
+      <CAPTION>Material Line Number</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MFMLIN</COLNAME>
+      <CAPTION>Hàng vật liệu</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MFMLIN</COLNAME>
+      <CAPTION>行</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>MFMLIN</COLNAME>
+      <CAPTION>Số dòng vật liệu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>OPECOD</COLNAME>
+      <CAPTION>Material Group</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>OPECOD</COLNAME>
+      <CAPTION>Nhóm phối liệu </CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>OPECOD</COLNAME>
+      <CAPTION>分组</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>OPECOD</COLNAME>
+      <CAPTION>Nhóm nguyên liệu</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>P1</COLNAME>
+      <CAPTION>码值</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>P2</COLNAME>
+      <CAPTION>纤维长度</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>P3</COLNAME>
+      <CAPTION>+B值</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>P4</COLNAME>
+      <CAPTION>黄度</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>REMARK</COLNAME>
+      <CAPTION>Ghi chú</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>REMARK</COLNAME>
+      <CAPTION>备注</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>RETALLQTY</COLNAME>
+      <CAPTION>Còn lại chưa phân bổ</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>RETQTYSTU</COLNAME>
+      <CAPTION>Weighing</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>RETQTYSTU</COLNAME>
+      <CAPTION>Cân</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>RETQTYSTU</COLNAME>
+      <CAPTION>Cân nặng</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>STU</COLNAME>
+      <CAPTION>Inventory Unit</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>STU</COLNAME>
+      <CAPTION>Đơn vị tồn kho</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>STU</COLNAME>
+      <CAPTION>Đơn vị tồn kho</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>TDGS</COLNAME>
+      <CAPTION>条搭根数</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>TDKZ</COLNAME>
+      <CAPTION>条搭克重</CAPTION>
+      <COLTYPE>LANGUAGE-zh</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>UPDTIM</COLNAME>
+      <CAPTION>Thay đổi thời gian</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>UPDUSR</COLNAME>
+      <CAPTION>Người thay đổi</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>USEQTYSTU</COLNAME>
+      <CAPTION>Phân xưởng đã tiêu thụ</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>XQTYSTU</COLNAME>
+      <CAPTION>Transfer Quantity</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>XQTYSTU</COLNAME>
+      <CAPTION>Số lượng chuyển</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>XQTYSTU</COLNAME>
+      <CAPTION>Số lượng Đơn chuyển đổi</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>YARNGRP</COLNAME>
+      <CAPTION>Yarn Group</CAPTION>
+      <COLTYPE>LANGUAGE-en</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>YARNGRP</COLNAME>
+      <CAPTION>Nhóm sợi</CAPTION>
+      <COLTYPE>LANGUAGE-vie</COLTYPE>
+      <COLFORMAT />
+      <COLAGGREGATE />
+      <DISPORDER>1</DISPORDER>
+      <FORMULA />
+    </DMCubeSetting>
+    <DMCubeSetting>
+      <DMCODE>TMESMFGPLN10X</DMCODE>
+      <DMNUM>727</DMNUM>
+      <COLNAME>YARNGRP</COLNAME>
+      <CAPTION>Nhóm sợi</CAPTION>
+      <COLTYPE>VIE</COLTYPE>
+      <DISPORDER>0</DISPORDER>
+    </DMCubeSetting>
+  </CubeSetting>
+</SysDataModelXML>

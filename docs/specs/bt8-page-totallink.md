@@ -112,7 +112,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 
 约定：
 
-- 页面打开后立即用 `MFGNUM/MFBLIN/YARNGRP` 调 `POST /api/bt8/input`，由本地服务查模型 700（`linkDMDatasetResult`）取颜色与色比；取到后进入平台模式（只读 + 可回传）并自动计算一次，取不到给「重新读取任务单」重试入口，不退回本地计算。
+- 页面打开后立即用 `MFGNUM/MFBLIN/YARNGRP` 调 `POST /api/bt8/input`，由本地服务查模型 700（`linkDMDatasetResult`）取颜色与色比；取到后进入平台模式（只读 + 可回传）并渲染输入，**不自动计算**——搜索由用户点「开始计算」触发。取不到给「重新读取任务单」重试入口，不退回本地计算。
 - `Para` 与 `rowData` **由页面自己生成，不出现在 URL 里**：`Para = [MFGNUM, MFBLIN, YARNGRP]`，`rowData = {"PLANJSON": ""}`（回传 801 时由服务端把空值键填成方案 JSON）。`loginID` 同样只是回传时原样带上。
 - 缺 `loginID` 或 `MFGNUM`/`MFBLIN` 为空（或 `YARNGRP` 键缺失）时，页面按本地调试模式打开：可编辑、可增删颜色、不回传，配棉要求页签禁用并说明原因。
 - `xmin / xmax / maxtime / seed` **永不出现在 URL 里**。页面上保留默认值 `1.03 / 3.5 / 30 / 0`，允许操作员修改。
@@ -134,7 +134,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - 搜索设置（`xmin/xmax/maxtime/seed`）可改，默认折叠，改动后需重新点「开始计算」。
 - 改过 `PRIORITY/POSITION` 或搜索参数后，不自动重算；「开始计算」按钮始终可用。
 
-取数期间平台模式尚未生效（输入暂时可编辑）；取到后自动切到只读并计算一次，取数失败则保持可编辑并给出重试入口。
+取数期间平台模式尚未生效（输入暂时可编辑）；取到后自动切到只读并渲染输入，页面静止不计算，等用户点「开始计算」。取数失败则保持可编辑并给出重试入口。
 
 不带任务单参数打开（本地调试）：维持现有行为，所有字段可编辑、可增删颜色行。
 
@@ -356,7 +356,7 @@ python page_server.py --no-open
 
 ### 10.2 手工验收
 
-1. 按 `http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh` 打开：先显示「读取任务单」，取到 700 输入后自动算出方案，行号/简称/色比灰化只读，优先与桶位可点，配棉要求页签可点。
+1. 按 `http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARNGRP=&lan=zh` 打开：先显示「读取任务单」，取到 700 输入后渲染输入、行号/简称/色比灰化只读，优先与桶位可点，配棉要求页签可点；页面不自动计算，点「开始计算」才出方案。
 2. 改一个 `POSITION` 后点计算，结果随之变化。
 3. 选一个方案点「确认方案 N」：TotalLINK 侧收到 `PLANJSON`，内容是全部方案 JSON，`confirmedRank` 指向所选方案，`results[i].rank` 与界面行号一致。
 4. 再点另一个方案的「改为确认此方案」：重新回传，`confirmedRank` 变为新方案，旧方案不再带确认语义。

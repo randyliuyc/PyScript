@@ -1227,7 +1227,8 @@ function applySearch(p){
               YARNGRP 允许为空，但键必须存在
      lan      本次打开的界面语言，可选
    页面用三个业务参数调 /api/bt8/input 取模型 700 的颜色与色比，取到后进入
-   平台模式并自动计算一次。Para 与 rowData 都由页面生成（Para 即三个业务参数，
+   平台模式，只渲染输入、不自动计算；计算由用户点「开始计算」触发。
+   Para 与 rowData 都由页面生成（Para 即三个业务参数，
    rowData 固定 {"PLANJSON": ""}，回传时由服务端填入方案 JSON），URL 里不再传。
    xmin / xmax / maxtime / seed 不出现在 URL 里，页面固定用默认值。
 
@@ -2369,7 +2370,7 @@ async function savePre(){
     state.pre.error = null;
     state.pre.errorKind = null;
     state.pre.notice = {key: 'preSavedOk'};
-    await loadRemoteInput(false);
+    await loadRemoteInput();
     // 刷新失败（loadRemoteInput 内部已给重试入口）不保留成功提示，免得误导
     if (!state.ctx.dataValid) state.pre.notice = null;
     selectTab('calc');
@@ -2386,8 +2387,9 @@ async function savePre(){
 
 refs.preSave.addEventListener('click', savePre);
 
-/* 没有 data 参数时，用三个业务参数请本地服务查模型 700 取输入 */
-async function loadRemoteInput(autoRun = true){
+/* 没有 data 参数时，用三个业务参数请本地服务查模型 700 取输入
+   只读输入并渲染，不触发计算：搜索由用户点「开始计算」发起 */
+async function loadRemoteInput(){
   const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
   setRunmeta('runmetaReading');
   refs.formError.hidden = true;
@@ -2419,10 +2421,6 @@ async function loadRemoteInput(autoRun = true){
     renderRows();
     clearResults();
     if (state.ctx.errors.length) showFormError(state.ctx.errors);
-    if (autoRun) {
-      if (state.platform) run();
-      else showFormError([{key: 'inputIncomplete'}]);
-    }
   } catch (err) {
     // 回传参数是齐的，只是输入没取到：不要退回本地计算，给一个重试入口
     state.platform = false;
@@ -2472,7 +2470,7 @@ refs.langSwitch.addEventListener('click', e => {
   // 输入、Para、rowData 都齐才进入平台模式（只读 + 可回传）
   state.platform = state.ctx.dataValid && state.ctx.paraValid && state.ctx.rowDataValid;
 
-  // 最小 URL（三个业务参数）：先向本地服务取 700 的输入，取到后进入平台模式并自动计算
+  // 最小 URL（三个业务参数）：只向本地服务取 700 的输入并渲染，不自动计算
   if (state.ctx.inputParams) {
     loadRemoteInput();
     return;
@@ -2492,7 +2490,7 @@ refs.langSwitch.addEventListener('click', e => {
   renderRows();
 
   if (state.ctx.errors.length) showFormError(state.ctx.errors);
-  if (state.platform) run();   // data 传入后自动计算一次
+  // 打开时只有输入，不自动计算：计算由用户点「开始计算」发起
 })();
 </script>
 </body>

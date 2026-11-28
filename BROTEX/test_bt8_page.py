@@ -339,6 +339,24 @@ class PageServerTests(unittest.TestCase):
                         init.index('if (state.ctx.dataValid) {'))
         self.assertIn('state.platform = state.ctx.paraValid && state.ctx.rowDataValid;', page)
 
+    def test_minimal_url_open_does_not_run_calc(self):
+        """最小 URL 打开只读输入并渲染，不触发计算：搜索由用户点「开始计算」发起。"""
+        page = self.page()
+        start = page.index('(function init(){')
+        init = page[start:page.index('</script>', start)]
+        # init 里只取 700，不调用 run()
+        self.assertIn('if (state.ctx.inputParams) {\n    loadRemoteInput();', init)
+        self.assertNotIn('run();', init)
+        # 自动计算分支（autoRun 形参 / if (autoRun) 块 / data 传入后自动算）已删除
+        self.assertNotIn('autoRun', page)
+        self.assertNotIn('if (state.platform) run();', page)
+        body = page[page.index('async function loadRemoteInput'):
+                    page.index('/* ===================== 语言切换')]
+        self.assertNotIn('run();', body)
+        # 保留：取数失败的重试入口
+        self.assertIn("setRunmeta('runmetaInputFailed');", body)
+        self.assertIn('showFormError([err.i18n || {key: \'inputFailed\'', body)
+
     def test_confirm_body_uses_page_generated_params(self):
         """回传的 para/rowData 取页面生成的上下文，不读 URL 里的旧参数。"""
         page = self.page()
@@ -891,9 +909,8 @@ class PageServerTests(unittest.TestCase):
         # 首次切到页签才取数
         self.assertIn('if (!state.pre.loaded && !state.pre.loading) loadPre();', page)
         # 保存成功后重取输入且不自动计算，并切回配色页签
-        self.assertIn('await loadRemoteInput(false);', page)
+        self.assertIn('await loadRemoteInput();', page)
         self.assertIn("selectTab('calc');", page)
-        self.assertIn("loadRemoteInput(autoRun = true)", page)
 
     def test_pre_tab_columns(self):
         """列：行号、简称、配棉比、混预、条搭根数、条搭克重；简称取 CPNITMVER 同源。"""

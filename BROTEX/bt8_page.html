@@ -148,10 +148,20 @@ h3{font:600 12px/1.4 var(--sans);margin:0;letter-spacing:.03em}
 .tab:disabled{color:var(--rule-strong);cursor:default}
 
 /* ---------- 配棉要求表格 ---------- */
-.pre-table{margin-top:10px}
-.pre-table td{white-space:nowrap}
+/* 六列挤在输入面板宽度内（与配色计算页同宽），不出横向滚动条：
+   固定列宽 + 简称省略号；混预/条搭根数两列只容得下数字，输入框不再撑到 88px */
+.pre-table{margin-top:10px;table-layout:fixed}
+.pre-table col.c-line{width:36px}
+.pre-table col.c-matrat{width:60px}
+.pre-table col.c-matrathy{width:56px}
+/* 条搭根数只有一位、条搭克重两位（模型口径），列宽按一位/两位数字给 */
+.pre-table col.c-tdgs{width:44px}
+.pre-table col.c-tdkz{width:50px}
+.pre-table td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pre-table td.sl{text-align:left}
-.pre-table .inp{min-width:88px}
+/* 越南语表头比中文长（Tỷ lệ phối bông…），窄列里换行而不是撑宽或截断 */
+.pre-table th{white-space:normal;overflow:hidden}
+.pre-table .inp{min-width:0}
 .form-ok{
   margin-top:14px;padding:10px 12px;border-left:3px solid var(--ok);
   background:rgba(59,106,76,.08);font-size:11.5px;line-height:1.55;color:var(--ok);
@@ -402,6 +412,14 @@ tbody tr:last-child td{border-bottom:none}
         <!-- 配棉要求页签：主单据 727 的全部颜色行，只改混预与条搭根数（ADR-0004） -->
         <div id="pane-pre" role="tabpanel" hidden>
           <table class="pre-table">
+            <colgroup>
+              <col class="c-line">
+              <col>
+              <col class="c-matrat">
+              <col class="c-matrathy">
+              <col class="c-tdgs">
+              <col class="c-tdkz">
+            </colgroup>
             <thead>
               <tr>
                 <th data-i18n="rowLine">行号</th>
@@ -2217,10 +2235,10 @@ function renderPreRows(){
       <tr data-uid="${r.uid}">
         <td class="num">${esc(r.MFMLIN)}</td>
         <td class="sl" title="${esc(r.MFMSHO)}">${esc(r.MFMSHO)}</td>
-        <td class="num">${esc(fmtPreText(r.MATRAT))}</td>
+        <td class="num" title="${esc(fmtPreText(r.MATRAT))}">${esc(fmtPreText(r.MATRAT))}</td>
         <td><input class="inp num" type="number" min="0" step="any" data-pk="MATRATHY" data-i="${i}" value="${esc(preInputVal(r.MATRATHY))}" autocomplete="off"></td>
         <td><input class="inp num" type="number" min="0" step="any" data-pk="TDGS" data-i="${i}" value="${esc(preInputVal(r.TDGS))}" autocomplete="off"></td>
-        <td class="num">${esc(fmtPreText(r.TDKZ))}</td>
+        <td class="num" title="${esc(fmtPreText(r.TDKZ))}">${esc(fmtPreText(r.TDKZ))}</td>
       </tr>`).join('');
   }
   updatePreSums();

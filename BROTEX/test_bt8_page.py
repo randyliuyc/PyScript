@@ -925,6 +925,29 @@ class PageServerTests(unittest.TestCase):
         self.assertIn("sumOf('MATRAT')", page)
         self.assertIn("sumOf('MATRATHY')", page)
 
+    def test_pre_table_fits_panel_width(self):
+        """配棉要求表六列固定宽度挤在输入面板内，不产生横向滚动条。"""
+        page = self.page()
+        css = page[page.index('.pre-table{'):page.index('.form-ok{')]
+        # 固定布局 + 列宽：混预/条搭根数只容得下数字，不再用 88px 的输入框撑开
+        self.assertIn('table-layout:fixed', css)
+        # 条搭根数一位、条搭克重两位，列宽按此收窄
+        for cls, width in (('c-line', '36px'), ('c-matrat', '60px'), ('c-matrathy', '56px'),
+                           ('c-tdgs', '44px'), ('c-tdkz', '50px')):
+            self.assertIn(f'.pre-table col.{cls}{{width:{width}}}', css)
+        self.assertNotIn('min-width:88px', css)
+        # 简称与数字列溢出时省略，悬停看全文；越南语表头换行不撑宽
+        self.assertIn('.pre-table td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}', css)
+        self.assertIn('text-overflow:ellipsis', css)
+        self.assertIn('white-space:normal', css)
+        # 列宽只在 colgroup 里定义，列数与表头一致
+        table = page[page.index('<table class="pre-table">'):page.index('</table>', page.index('<table class="pre-table">'))]
+        self.assertEqual(re.findall(r'<col(?: class="([^"]+)")?>', table),
+                         ['c-line', '', 'c-matrat', 'c-matrathy', 'c-tdgs', 'c-tdkz'])
+        # 只读数字列带 title，省略号下仍能看全值
+        for key in ('MATRAT', 'TDKZ'):
+            self.assertIn(f'title="${{esc(fmtPreText(r.{key}))}}"', page)
+
     def test_pre_tab_save_validation(self):
         """混预/条搭根数非负数字、空按 0，非法值点名列出问题行。"""
         page = self.page()

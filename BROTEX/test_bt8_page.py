@@ -317,6 +317,68 @@ class PageServerTests(unittest.TestCase):
         self.assertIn('refs.addColor.hidden = state.platform;', page)
         self.assertIn("const del = state.platform ? '' :", page)
 
+    # ---------- 显示（issue #8，规格 §5.1、§6） ----------
+
+    def test_page_numbers_use_two_decimals(self):
+        """页面数值统一两位小数；计时「已用 x.x 秒」保持一位。"""
+        page = self.page()
+        self.assertIn("const fmt2 = v => num(v).toFixed(2);", page)
+        self.assertIn("const fmtErr = v => num(v).toFixed(2);", page)
+        self.assertIn(
+            "const fmtD = v => { const n = Number(v); return Number.isFinite(n) ? n.toFixed(2) : '—'; };",
+            page)
+        # 旧的 4/6 位精度分支已移除，只改显示、不动 JSON
+        self.assertNotIn('toFixed(4)', page)
+        self.assertNotIn('toFixed(6)', page)
+        # 唯一例外：计时保留一位
+        self.assertIn('s.toFixed(1)', page)
+        self.assertIn('state.elapsed.toFixed(1)', page)
+
+    def test_color_table_header_appears_once(self):
+        """行号/简称/色比/优先/固定桶位只在顶部表头出现，行内不再重复标签。"""
+        page = self.page()
+        head = page[page.index('<div class="rows-head"'):]
+        head = head[:head.index('</div>')]
+        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPriority', 'rowPosition'):
+            self.assertIn(f'data-i18n="{key}"', head)
+        # 行内只放控件与 chip：没有 data-i18n 标签，也不再调用这五个文案 key
+        row = page[page.index('function rowHTML'):page.index('function renderRows')]
+        self.assertNotIn('data-i18n', row)
+        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPosition'):
+            self.assertNotIn(f"t('{key}')", row)
+        self.assertNotIn("t('rowPriority')", row)
+        # 375px 下不换行、不出横向滚动条：表头单行省略而不是撑宽
+        css = page[page.index('.rows-head{'):page.index('.color-row{')]
+        self.assertIn('white-space:nowrap', css)
+        self.assertIn('text-overflow:ellipsis', css)
+
+    def test_plan_head_shows_three_drafts(self):
+        """方案详情头部固定显示 X1/X2/X3 三个牵伸，总牵伸 D 仍只在环中心。"""
+        page = self.page()
+        start = page.index('function renderDetail')
+        detail = page[start:page.index('/* ---------- 方案确认', start)]
+        self.assertIn('<span class="plan-drafts"', detail)
+        self.assertIn("['X1', 'X2', 'X3']", detail)
+        self.assertIn('${k} ${fmt2(r[k])}', detail)
+        self.assertIn("join(' · ')", detail)
+        # 总牵伸 D 只在 ringSVG 中心出现
+        self.assertNotIn('total_feed_speed_D', detail)
+
+    def test_ring_text_hierarchy(self):
+        """环上简称最大最粗，色比次之，桶位字母最小且降低不透明度。"""
+        page = self.page()
+        css = page[page.index('.ring-letter{'):page.index('.ring-d{')]
+        sizes = {k: float(v) for k, v in re.findall(
+            r'\.ring-(letter|name|speed)\{[^}]*font-size:(\d+(?:\.\d+)?)px', css)}
+        self.assertLess(sizes['letter'], sizes['speed'])
+        self.assertLess(sizes['speed'], sizes['name'])
+        self.assertIn('font-weight:700', css)
+        self.assertIn('opacity:.5', css)
+        # 三行文本的 y 偏移随字号一起调整，避免溢出扇区
+        self.assertIn('y="${(y - 12).toFixed(1)}"', page)
+        self.assertIn('y="${(y + 1).toFixed(1)}"', page)
+        self.assertIn('y="${(y + 12).toFixed(1)}"', page)
+
     def test_minimal_url_is_the_only_contract(self):
         """三个业务参数就够：Para 与 rowData 由页面生成，旧参数不再读取。"""
         page = self.page()

@@ -1,8 +1,10 @@
 # BT8 页面：参数传入与方案确认回传
 
 - 状态：已确认，待实现
-- 范围：`BROTEX/bt8_page.py`、`BROTEX/bt8_page.html`、`BROTEX/test_bt8_page.py`，新增环境级 `settings.json` 与共享服务入口
-- 不在范围：`bt8.py` 算法本身、TotalLINK 服务端模型（`TMESMFGPLN10X727X`）的处理逻辑
+- 范围：`page_server.py`、`BROTEX/bt8_page.py`、`BROTEX/bt8_page.html`、`BROTEX/test_bt8_page.py`、`BROTEX/bt8.py`（仅并行化改造，见 5.2）、环境级 `settings.json`
+- 不在范围：TotalLINK 服务端模型（`TMESMFGPLN10X727X`、`TMESMFGPLN10X#727`）的处理逻辑
+- 701 恢复契约见 `docs/adr/0005-bt8-history-restore-from-701.md`
+- 2026-12-03 增强：5.4 上次确认方案恢复、5.5 落位回填、5.6 方案锁定与增量结果、6 显示调整、5.2 并行搜索。需求 10（实际色比回写目标）与需求 11（精梳 J）暂缓，见第 13 节
 
 页面从"本地手工计算工具"改为"由 TotalLINK 打开、计算方案、确认后回传"的操作页。以下每条都是已确认的决定，实现时不要重新发挥。
 
@@ -30,6 +32,8 @@ TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上�
 | POST | `/api/bt8/input` | 用 `MFGNUM/MFBLIN/YARNGRP` 查模型 700（`linkDMDatasetResult`），返回颜色行 |
 | POST | `/api/bt8/preinput` | 用 `loginID + MFGNUM/MFBLIN/YARNGRP` 查主单据 TMESMFGPLN10X#727（`linkDMDatasetResult`），原样返回配棉要求的全部颜色行（空行集返回空 `rows`） |
 | POST | `/api/bt8/presave` | 接收 `loginID` + 三个业务参数 + `rows`（每行 `MFMLIN/MATRATHY/TDGS`），打包成 `PREJSON` 提交主单据 727 动作脚本（`linkDMGridRowSubmit`，scriptType=4） |
+| POST | `/api/bt8/history` | 用 `loginID` + 三个业务参数查模型 701（`linkDMDatasetResult`），原样返回上次保存的方案行 |
+| POST | `/api/bt8/evaluate` | 用当前输入与给定的 X、桶位落位重算一个方案的指标（锁定方案与 701 恢复共用，5.6） |
 | POST | `/api/bt8/confirm` | 组装并转发确认报文到 TotalLINK |
 | GET | `/favicon.ico` | 204 |
 | 其他 | — | 404，JSON `{"isSuccess":0,"message":"页面不存在"}` |
@@ -50,7 +54,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 
 ```json
 {
-  "server": { "host": "127.0.0.1", "port": 8765 },
+  "server": { "host": "127.0.0.1", "port": 8765, "workers": 16 },
   "totallink": {
     "base_url": "https://link.bros.cn",
     "timeout": 30
@@ -65,6 +69,13 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
         "api": "/api/DataModel/linkDMDatasetResult",
         "dmCode": "TMESMFGPLN10X727X",
         "dmNum": 700
+      },
+      "history": {
+        "input": {
+          "api": "/api/DataModel/linkDMDatasetResult",
+          "dmCode": "TMESMFGPLN10X727X",
+          "dmNum": 701
+        }
       },
       "pre": {
         "input": {
@@ -89,8 +100,10 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - `totallink.base_url` 只放服务根地址，`features.<name>.api` 放具体接口路径，两者拼接才是完整 URL。
 - `timeout` 单次转发的超时秒数，默认 30。TotalLINK 迁移版在配额预检时可能让服务端等待 10–30 秒，10 秒偏紧。
 - `server` 节可选，命令行 `--host/--port` 优先于它。
+- `server.workers` 是搜索进程池的 worker 数，默认 16，取值 1–32；1 表示退回单进程（见 5.2）。
 - 配置文件缺失或某功能缺 `base_url` 时，服务照常启动、计算照常可用，但该功能的「确认」按钮禁用并说明原因。
 - `features.<name>.pre` 节（配棉要求页签，ADR-0004）：`pre.input` 查主单据 727，`pre.save` 提交主单据 727 动作脚本；`presave` 的 `rowData` 恰好一个 `PREJSON` 键装 rows 的 JSON 文本（键必须始终存在，否则脚本行级占位符不会被替换），`Para` 按模型参数顺序 `[MFGNUM, MFBLIN, YARNGRP]`。缺 `pre` 节时 `/api/bt8/preinput` 与 `/api/bt8/presave` 均禁用并说明原因，与 confirm 的降级模式一致；页面配置同时注入 `preEnabled`/`preReasonCode`。
+- `features.<name>.history` 节（5.4，ADR-0005）：`history.input` 查模型 701。缺 `history` 节时页面跳过恢复，计算与确认照常。
 
 ---
 
@@ -115,7 +128,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - 页面打开后立即用 `MFGNUM/MFBLIN/YARNGRP` 调 `POST /api/bt8/input`，由本地服务查模型 700（`linkDMDatasetResult`）取颜色与色比；取到后进入平台模式（只读 + 可回传）并渲染输入，**不自动计算**——搜索由用户点「开始计算」触发。取不到给「重新读取任务单」重试入口，不退回本地计算。
 - `Para` 与 `rowData` **由页面自己生成，不出现在 URL 里**：`Para = [MFGNUM, MFBLIN, YARNGRP]`，`rowData = {"PLANJSON": ""}`（回传 801 时由服务端把空值键填成方案 JSON）。`loginID` 同样只是回传时原样带上。
 - 缺 `loginID` 或 `MFGNUM`/`MFBLIN` 为空（或 `YARNGRP` 键缺失）时，页面按本地调试模式打开：可编辑、可增删颜色、不回传，配棉要求页签禁用并说明原因。
-- `xmin / xmax / maxtime / seed` **永不出现在 URL 里**。页面上保留默认值 `1.03 / 3.5 / 30 / 0`，允许操作员修改。
+- `xmin / xmax / maxtime / seed` **永不出现在 URL 里**。页面上保留默认值 `1.03 / 3.5 / 10 / 0`，允许操作员修改。
 - 旧链接里的 `data` / `para` / `rowData`（JSON 或 URL-safe Base64）仍能解析、不报错，但只在三个业务参数缺失时生效；带三个业务参数时一律忽略。这三个参数不再写进规格、样例或 TotalLINK 模型行的链接。
 
 > BROSDEV 环境的 `page_server` 超时配置为 120 秒：`linkDMGridRowSubmit` 在迁移版上实测约 50 秒返回（含配额预检等待），30 秒会超时。
@@ -136,11 +149,20 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 
 取数期间平台模式尚未生效（输入暂时可编辑）；取到后自动切到只读并渲染输入，页面静止不计算，等用户点「开始计算」。取数失败则保持可编辑并给出重试入口。
 
+颜色输入区是「表头一次 + 紧凑行」：行号、简称、色比、优先、固定桶位只在表头出现一次，颜色行只放输入控件与 chip，不再每行重复标签（需求 4）。不新增折叠控件；平台模式行数固定，本地调试模式多一列删除按钮。
+
+取到输入后立即按 5.4 查 701 恢复上次确认方案；恢复与计算互不阻塞。
+
 不带任务单参数打开（本地调试）：维持现有行为，所有字段可编辑、可增删颜色行。
 
 ### 5.2 计算
 
-计算逻辑不变：`POST /api/bt8/calc`，服务端在锁内调用 `bt8.linkrun` 并原样返回。
+`POST /api/bt8/calc` 的输入输出契约不变，服务端仍在锁内调用 `bt8.linkrun` 并原样返回，同一时间只算一单。
+
+- 池：`page_server.py` 启动时按 `server.workers`（默认 16）建一个常驻进程池，`linkrun` 把种子搜索按 worker 数切块并行跑，合并后仍走现有的去重、精修、多样性选优流程。`workers=1` 时退回单进程。
+- 可复现：每块的随机数由 `(seed, 块索引)` 派生，合并顺序固定；同一版本、同一输入、同一 seed 必然给出同一结果。跨版本不保证逐位一致。
+- 默认 `maxtime` 从 30 秒降到 10 秒（页面默认值、`SAMPLE_PAYLOAD`、§4 默认值同步）。
+- 验收：在 `SFAA250700009/120/` 与内置样例上，10 秒版的最好方案累计相对误差不高于旧版 30 秒，方案数量不少于旧版 30 秒。基准数据与对比结果写进 issue，不写进本规格。
 
 ### 5.3 配棉要求页签（ADR-0004，issue #6）
 
@@ -151,8 +173,60 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - 表格与配色计算页同宽：固定列宽（`table-layout:fixed` + `colgroup`），混预只放数字输入框；条搭根数是一位整数、条搭克重是两位整数，两列按一位/两位数字收窄。简称与只读数字列放不下时省略号并把全文放进 `title`；中/越表头在窄列里换行。输入面板不出现横向滚动条。
 - 合计行只含配棉比与混预。
 - 保存：校验混预/条搭根数为非负数字（空按 0），非法值点名列出问题行；通过后全量行经 `/api/bt8/presave` 提交；失败保留编辑内容可再点保存重试。
-- 保存成功：自动重取牵伸计算输入（700）刷新颜色与色比、清空旧方案、切回配色页签，**不自动开始计算**。
+- 保存成功：自动重取牵伸计算输入（700）刷新颜色与色比、清空旧方案与锁定、清除确认状态与状态条、切回配色页签，**不自动开始计算**。
 - 非平台模式（缺 `loginID`，或 `MFGNUM/MFBLIN/YARNGRP` 三个参数不齐、700 输入还没取到）或配置缺 `pre` 节时页签禁用并提示原因（`preEnabled` / `preReasonCode`）；zh/vi 文案随页签整块重绘。
+
+### 5.4 上次确认方案的恢复（701，ADR-0005）
+
+平台模式取到 700 输入后，页面立刻用同一组业务参数查模型 701，把上次确认的方案放回界面。
+
+- 请求 `POST /api/bt8/history`，体 `{loginID, MFGNUM, MFBLIN, YARNGRP}`；服务端转发 `linkDMDatasetResult`（`features.bt8.history.input`，dmNum 701），原样返回 `rows`。
+- 701 每行一个方案：`RESNUM`（方案序号）、`RESFLG`（1 = 已确认）、`X1/X2/X3`、`CUMVAR`、`CREUSR`、`CRETIM`，以及 8 个桶位行号 `COLLINA`–`COLLINH`（列名以 TotalLINK 最终实现为准，页面与服务只认顺序 A–H）。
+- 页面取 `RESFLG=1` 的行（多行时取 `RESNUM` 最大的一个），把 `COLLINA`–`COLLINH` 按桶位顺序映射到当前 700 的 `MFMLIN`。缺行号或行号在当前 700 里找不到的方案**不按名称兜底**，跳过并提示「上次确认方案的颜色行已变化，无法恢复」。
+- 映射成功后把 `assign`（`bucket/color/colordes/colorsho/x`，`x` 按组取 `X1/1.00/X2/X3`）与 `X1/X2/X3` 交给 `POST /api/bt8/evaluate` 重算指标，得到与计算同形的方案对象。
+- 恢复的方案放在 `results` 第一位、`rank=1`，锁定并标为已确认：环锁定，状态条显示「上次已确认方案 NN · 计算人 · 时间」（时间取 `CRETIM`，`CREUSR` 为空时省略该段）；不显示「已于 HH:MM 提交」，本次会话没有提交动作。
+- 重算的 `cum_error_pct` 与 701 的 `CUMVAR` 相差超过 0.01 个百分点时，状态条追加「目标色比已变化，误差已按当前目标重算」。
+- 701 查询失败、没有已确认行、配置缺 `history` 节：只给一行提示或不提示，不阻断计算，不设重试按钮。
+- 恢复发生在 700 输入渲染完成之后、用户点「开始计算」之前；之后点计算按 5.6 合并。
+- 需求 3 的「保存用户自定义设置」按钮不做：平台模式的恢复由 701 承担，本地调试模式仍在计算成功后写 localStorage。
+
+### 5.5 方案落位回填（需求 5、8）
+
+用户主动点选一个方案（表格行点击、回车、方案切换）时，把该方案的 8 个桶位落位写回左侧颜色表的 `POSITION` 并高亮。
+
+- 每个颜色行的 `POSITION` **重设**为该方案里它占据的桶位，不是追加。
+- 被改写的颜色行整行加高亮，对应的桶位 chip 也高亮；高亮保持到下一次改输入或再选方案。
+- 圆环上的手工对换（组内交换、整组交换）后，同样把新落位写回左侧并高亮。
+- **算完自动选中的第一个方案不触发回填**：只有用户主动点选才回填，避免一次计算就把桶位全部钉死。
+- 回填只改输入，不自动重算；用户点「开始计算」才按新的 POSITION 搜索。
+- 「开始计算」上方显示「已固定 N 个桶位」，N 为被 `POSITION` 固定住的桶位个数（同一桶位只算一次），没有固定时不显示。不加「清空固定」按钮，逐个点掉 chip 即取消。
+
+### 5.6 方案锁定与增量结果（需求 8、9）
+
+全部方案每行一个锁定开关（§6 的 `锁` 列）；锁定的方案在重新计算时保留。
+
+- 重算时：锁定方案排在最前，按锁定时的相对次序；新结果按算法返回顺序接在后面。
+- 去重：键为「8 桶位颜色序列（`assign[i].color`）+ `X1/X2/X3`」。与锁定方案重复的新结果丢弃，新结果之间重复的保留第一个。
+- 合并后整体重新编号 1..n；`#`、状态条、确认按钮文案都按新编号。
+- 已确认的方案强制锁定，开关不可取消；改确认对象只能走 7.1 的「改为确认此方案」。
+- 锁定方案在重算时经 `/api/bt8/evaluate` 按**当前优先色标记**与当前目标色比重算 `priority_ok`、`warnings` 与误差，不用旧值；不校验新的 POSITION（POSITION 只约束搜索）。
+- 配棉要求保存会改目标色比，按 5.3 清空全部方案、锁定与确认状态。
+- 锁定只在当前页面会话内有效，不写 localStorage、不回传 TotalLINK；刷新后只剩 701 恢复的那个已确认方案。
+
+`POST /api/bt8/evaluate` 请求体：
+
+```json
+{
+  "data": [ {"MFMLIN": 20, "MFMSHO": "FWP 特白条", "MFMDES": "…", "MATRATCALC": 28, "PRIORITY": 0}, … ],
+  "x": [1.97, 1.29, 2.11],
+  "colors": [20, 112, 120, 150, 99999, 20, 112, 120]
+}
+```
+
+- `x` 即 `X1/X2/X3`；`colors` 按 A–H 顺序给 8 个 `MFMLIN`。
+- 返回 `{isSuccess: 1, plan: {…}}`，`plan` 与 `linkrun` 的单个结果同形（不含 `rank`）：`assign` 8 项、每色一行 `colors`、`X1/X2/X3`、`cum_error`、`cum_error_pct`、`cum_rel_error`、`cum_rel_error_pct`、`total_feed_speed_D`、`priority_ok`、`warnings`，`stage_label` 固定为 `evaluate`。
+- 计算口径与 `linkrun` 一致：`w = [1/X1, 1, 1/X2, 1/X3]`，`D = 2·Σw`，桶位色比 = `w_g/D·100`；单色实际占比为该色全部桶位色比之和；误差与阈值见第 11 节。
+- 行号在当前 `data` 里找不到：`isSuccess:0`、`code:"history_row_missing"`、`errorParams.lines` 列出缺失行号。
 
 ---
 
@@ -163,8 +237,9 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 | 列 | 内容 |
 |---|---|
 | `#` | 行号，两位补零；已确认的方案后跟一个 `✓` |
-| `X1` `X2` `X3` | 两组小数 |
-| `总牵伸 D` | 六位有效数字 |
+| `锁` | 锁定开关。勾选后该方案在重算时保留（5.6）；已确认的方案强制勾选且不可取消 |
+| `X1` `X2` `X3` | 两位小数 |
+| `总牵伸 D` | 两位小数 |
 | `累计相对误差` | `cum_rel_error_pct` + `%`；各颜色**相对误差**之和（`abs(实际 − 目标) / 目标`）。`cum_error` / `cum_error_pct` 保持旧语义（绝对百分点差之和，写入 `MFGMATBTS.CUMVAR`），页面不再展示 |
 | `优先色误差` | **新增**。所有优先色的最大相对误差；没有优先色时显示 `—`。阈值 2%，超过用错误色 |
 | `告警` | **新增**。`warnings.length`；0 显示 `—`；有条数时用错误色，悬停显示全部告警文本（换行分隔） |
@@ -174,8 +249,14 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 
 - 删除原有的「优先色：达标 / 未达标」列——达标与否由「优先色误差」直接读出，避免没设优先色时整列都是 `—`。
 - 列宽固定、单元格 `white-space: nowrap`，超长不换行，避免表格被撑开；排布列允许内部省略号。
-- 排序沿用算法返回顺序 `(优先色未达标, 累计相对误差)`，前端不二次排序。
-- 表格行点击/回车仍切换详情区。
+- 排序沿用算法返回顺序 `(优先色未达标, 累计相对误差)`，前端不二次排序；锁定的方案不受排序影响，固定在前（5.6）。
+- 表格行点击/回车仍切换详情区，并按 5.5 回填左侧 POSITION。
+
+显示精度（需求 1、2）：页面所有数值统一两位小数，包括色比、目标/实际/误差、`X1/X2/X3`、`总牵伸 D`、优先色误差；唯一例外是计时「已用 xx.x 秒」保留一位。回传 JSON 里的数值精度不变，只改显示。
+
+方案详情头部：方案序号、徽标右侧固定显示三个牵伸 `X1 1.97 · X2 1.29 · X3 2.11`（需求 7）；`总牵伸 D` 仍只在环中心。
+
+环形排布（需求 1）：色号（简称）加粗放大为主信息，色比次之，桶位字母 A–H 缩小并降低不透明度。色比仍按桶位显示，同一组的两个桶位显示同一个值。
 
 已知限制：`优先色误差` 来自对 `colors[]` 字符串的解析，若颜色名称本身含 `: ` / ` -> ` / ` ( ` 会切错。实现时按现有 `parseColorLine` 的容错方式处理；遇到真实名称触发时再考虑让 `bt8.py` 额外返回结构化字段，不在本次范围。
 
@@ -188,9 +269,10 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - 全页**只允许一个最终确认**。
 - 未确认时：方案详情下方是「确认方案 N」按钮。
 - 已有确认方案时：
-  - 该方案显示「已于 HH:MM 提交 TotalLINK（HTTP 200）」，圆环锁定、不能再调排布；
+  - 该方案显示「已于 HH:MM 提交 TotalLINK（HTTP 200）」，圆环锁定、不能再调排布，`锁` 开关强制勾选且不可取消（5.6）；
   - 其他方案的按钮变成「改为确认此方案」，点击即替换原确认并重新回传全量（报文里只带一个 `confirmedRank`）；
   - 顶部出现状态条「方案 03 已确认，可以关闭页面」（`Q4-D`），切换方案时状态条仍显示已确认的那个。
+- 从 701 恢复的已确认方案同样锁定，但状态条按 5.4 的措辞显示上次确认信息，不显示「已于 HH:MM 提交」。
 - 回传失败：显示原因与「重试回传」，**不锁定**方案，可以继续比较其他方案。
 
 ### 7.2 页面 → 本地服务
@@ -269,9 +351,9 @@ TotalLINK 的返回是 `linkResult`，**`isSuccess` 是字符串**：
 ```
 Pyscript/
 ├── settings.json            # 新增，入库
-├── page_server.py           # 新增：环境级入口（路由、配置、转发）
+├── page_server.py           # 新增：环境级入口（路由、配置、转发、搜索进程池）
 └── BROTEX/
-    ├── bt8.py               # 不动
+    ├── bt8.py               # 仅并行化：linkrun 契约不变（5.2）
     ├── bt8_page.py          # 改为「功能模块」：不再自带 main
     ├── bt8_page.html        # 改造
     └── test_bt8_page.py     # 改为测 page_server + bt8 功能
@@ -294,6 +376,7 @@ FEATURES = {
 | `PAGE_FILE` | 页面 HTML 路径 |
 | `calc(raw_text) -> str` | 接收请求体原文，返回 `linkrun` 的结果 JSON 文本 |
 | `build_submit(feature_conf, login_id, para, row_data, payload) -> dict` | 组装发往 TotalLINK 的请求体 |
+| `evaluate(raw_text) -> str` | 按 5.6 的契约重算单个方案 |
 | `SAMPLE_PAYLOAD` | 可选，`/api/<feature>/sample` 用 |
 
 路由层的转发、超时、`Origin` 校验、错误映射都是公共逻辑，写在 `page_server.py`，不放进功能模块。
@@ -321,6 +404,10 @@ python page_server.py --no-open
 | 旧链接的 `data` 解析失败 | 表单区报错并回退到本地保存的输入（只有旧链接会走到） |
 | 计算服务不可达 | 现有提示不变 |
 | 输入查询失败（网络/无权限/任务单无配色） | 表单区显示原因与「重新读取任务单」，不退回本地计算；连接层抖动由服务端自动重试一次 |
+| 701 查询失败 / 无已确认行 / 缺 `history` 节 | 状态区一行提示或不提示，不影响计算与确认，不设重试按钮 |
+| 701 记录缺行号，或行号在当前 700 找不到 | 跳过该方案并提示「上次确认方案的颜色行已变化，无法恢复」，不按名称兜底 |
+| `CUMVAR` 与重算误差相差 > 0.01 个百分点 | 状态条追加「目标色比已变化，误差已按当前目标重算」 |
+| 锁定方案重算失败（行号缺失） | 该方案不进入新结果，其余方案照常 |
 | 回传网络失败 / 超时 | 「无法连接 TotalLINK：…」+「重试回传」，不锁定 |
 | `InvalidLinkToken` / `AccessFail` / `ModelNotExist` / `NoConnection` | 按 7.4 的文案显示 |
 | `action=confirm/prevent` | 显示 `message`，按失败处理 |
@@ -336,6 +423,7 @@ python page_server.py --no-open
 | `no_plan_meets_threshold` | 所有候选方案都超过相对误差阈值（`threshold_pct`、`rejected`、`name`、`target_pct`、`actual_pct`、`rel_pct`） |
 | `position_infeasible` | POSITION 桶位约束无法满足（`rejected`） |
 | `no_valid_plan` | 其他无有效方案 |
+| `history_row_missing` | `/api/bt8/evaluate` 的落位行号在当前输入里找不到（`lines`） |
 
 切换语言时错误面板会按 `errorCode` 重绘，不需要重新计算。
 
@@ -354,6 +442,11 @@ python page_server.py --no-open
 - 判定：假上游返回 `{"isSuccess":"true"}` 判成功；`"false"` + `InvalidLinkToken` 判失败；`action=prevent` 判失败。
 - 安全：外站 `Origin` 403；缺 `loginID` 400/拒绝。
 - 配置：`settings.json` 缺失时计算仍可用、确认被禁用。
+- `evaluate`：给定 X 与落位，返回的 `D`、桶位色比、单色实际占比、误差与 `linkrun` 对同一排布的结果一致（数值误差 < 1e-6）；缺失行号返回 `history_row_missing`。
+- 合并：锁定方案 + 新结果按「颜色序列 + X」去重，编号连续；已确认方案排第一且 `锁` 不可取消。
+- 701 映射：`RESFLG=1` 选行、缺行号跳过、`CUMVAR` 与重算差异触发提示（用假上游返回构造）。
+- 显示：`X1/X2/X3`、`D`、色比、误差都是两位小数；环形三行文本的字号/字重按 §6 的顺序；颜色表头只出现一次。
+- 性能：`workers` 来自配置并生效；`workers=1` 单进程可跑通；全量单测不依赖外部网络。
 
 ### 10.2 手工验收
 
@@ -363,6 +456,12 @@ python page_server.py --no-open
 4. 再点另一个方案的「改为确认此方案」：重新回传，`confirmedRank` 变为新方案，旧方案不再带确认语义。
 5. 断开网络点确认：报错并可重试，方案未锁定。
 6. 手机宽度（375px）下表头不换行、排布列省略号正常。
+7. 已确认过方案的任务单重新打开：直接出现该方案，环锁定，状态条含方案号、计算人、时间；点「开始计算」后它仍在第一位且带 `✓`。
+8. 点选第二个方案：左侧所有颜色 `POSITION` 按该方案填好、行与 chip 高亮，「开始计算」上方显示「已固定 8 个桶位」；直接计算得到的方案排布与点选的一致。
+9. 圆环上整组对换：左侧 `POSITION` 同步变化。
+10. 锁定一个方案后改 seed 重算：锁定方案在第一位，新结果接在后面且无重复，编号连续；取消锁定再算，手工排条的方案消失。
+11. 「已用 x.x 秒」是一位小数，其余数值两位小数；环形上色号最醒目、桶位字母最弱。
+12. 配棉要求保存成功后：方案、锁定、状态条全部清空，颜色与色比刷新。
 
 ---
 
@@ -381,6 +480,9 @@ python page_server.py --no-open
 | 结构下界 | 单色至少占 1 个桶位：当前 8 桶位结构下最小占比约 4.43%（`xmax=3.5`、其余组取 `xmin`）。目标色比低于它的颜色无解 |
 | 确认 | 操作员选定唯一最终方案并提交 TotalLINK 的动作 |
 | 回传 | 本地服务把全部方案 JSON 转发到 TotalLINK 模型行的过程 |
+| 锁定 | 方案在当前页面会话内被保留，重算时排在最前并与新结果合并；已确认方案强制锁定 |
+| 恢复 | 打开页面时从 701 读回上次确认的方案，按行号映射到当前 700 并重算 |
+| 落位回填 | 点选方案后把它的 8 个桶位写进左侧 `POSITION`，并高亮被改动的行 |
 
 ---
 
@@ -390,3 +492,15 @@ python page_server.py --no-open
 2. **颜色名称含分隔符**会让 `colors[]` 解析错位，影响「优先色误差」。真实数据触发再议。
 3. **服务端模型尚未设计**：本规格只固定请求体形状与判定规则；服务端如何解析 `PLANJSON`、如何保留全部方案并对确认方案特殊处理，由 TotalLINK 侧决定。
 4. **Token 来源**：由 TotalLINK 打开页面时下发，页面与本地服务都不负责登录与续期。
+5. **701 列名未定**：`COLLINA`–`COLLINH` 是约定名，以 TotalLINK 最终实现为准；页面只按 A–H 顺序取 8 列，不依赖列名字符串。
+6. **进程池**：`workers` 越大内存占用越高（每进程一份 numpy/scipy 与输入数据）；8 桶位、5 色量级的输入下 16 worker 是默认值，内存吃紧时在 `settings.json` 调小，`workers=1` 退回单进程。
+7. **锁定方案不校验 POSITION**：锁定方案可能与新的桶位约束冲突而仍被保留（5.6），操作员需自行核对排条是否可用。
+
+---
+
+## 13. 暂缓
+
+以下两条本轮只记录，不实现、不开 issue。
+
+- **需求 10：实际色比回写目标色比**。确认打样后，用实际值更新目标值（配棉比 / 700 的 `MATRATCALC`）。暂缓原因：实际值从哪来、由谁在什么时点触发，都还没有定义。
+- **需求 11：精梳 J**。在色号后加 `J` 把普梳改为精梳（如 `SW` → `SWJ`），同一色号拆成 `SW` 与 `SWJ` 两个产品名，并分别显示各自占总量 100% 中的比例。暂缓原因：涉及 700/727 的产品主数据与命名规则，不是页面单侧能定的。

@@ -337,10 +337,12 @@ class PageServerTests(unittest.TestCase):
     def test_color_table_header_appears_once(self):
         """行号/简称/色比/优先/固定桶位只在顶部表头出现，行内不再重复标签。"""
         page = self.page()
-        head = page[page.index('<div class="rows-head"'):]
-        head = head[:head.index('</div>')]
+        head = page[page.index('<div class="rows-head"'):page.index('<div class="rows" id="rows">')]
         for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPriority', 'rowPosition'):
             self.assertIn(f'data-i18n="{key}"', head)
+        # 表头与行都分两段：数值列一段，桶位 chip 一段；标签只在这里出现
+        self.assertIn('<div class="rows-head-main">', head)
+        self.assertIn('<div class="rows-head-chips">', head)
         # 行内只放控件与 chip：没有 data-i18n 标签，也不再调用这五个文案 key
         row = page[page.index('function rowHTML'):page.index('function renderRows')]
         self.assertNotIn('data-i18n', row)

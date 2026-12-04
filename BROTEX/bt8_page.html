@@ -110,9 +110,8 @@ h3{font:600 12px/1.4 var(--sans);margin:0;letter-spacing:.03em}
   border-bottom:1px solid var(--rule);font-size:10.5px;line-height:1.3;
   color:var(--ink-soft);letter-spacing:.02em;white-space:nowrap;
 }
-/* 表头自己也是两段：第一段对齐数值列，第二段对齐下方 chip 行 */
+/* 表头只对齐数值列；A–H chip 自明，不再写「固定桶位」标签（读屏仍用 aria-label） */
 .rows-head-main{display:grid;grid-template-columns:48px minmax(0,1fr) 56px 42px auto;gap:6px;align-items:baseline}
-.rows-head-chips{margin-top:3px}
 .rows-head span{overflow:hidden;text-overflow:ellipsis}
 .rows-head[hidden]{display:none}
 .rows{display:flex;flex-direction:column}
@@ -415,9 +414,6 @@ tbody tr:last-child td{border-bottom:none}
               <span id="rows-head-short" data-i18n="rowShort">简称</span>
               <span id="rows-head-ratio" data-i18n="rowRatio">色比</span>
               <span id="rows-head-priority" data-i18n="rowPriority">优先</span>
-            </div>
-            <div class="rows-head-chips">
-              <span id="rows-head-position" data-i18n="rowPosition">固定桶位</span>
             </div>
           </div>
           <div class="rows" id="rows"></div>
@@ -1191,7 +1187,7 @@ function rowHTML(r, i){
       ${del}
     </div>
     <div class="row-chips">
-      <div class="chips" role="group" aria-labelledby="rows-head-position">${chips}</div>
+      <div class="chips" role="group" aria-label="${esc(t('rowPosition'))}">${chips}</div>
     </div>
   </article>`;
 }

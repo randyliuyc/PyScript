@@ -335,20 +335,22 @@ class PageServerTests(unittest.TestCase):
         self.assertIn('state.elapsed.toFixed(1)', page)
 
     def test_color_table_header_appears_once(self):
-        """行号/简称/色比/优先/固定桶位只在顶部表头出现，行内不再重复标签。"""
+        """行号/简称/色比/优先只在顶部表头出现，行内不再重复标签；「固定桶位」不写标签。"""
         page = self.page()
         head = page[page.index('<div class="rows-head"'):page.index('<div class="rows" id="rows">')]
-        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPriority', 'rowPosition'):
+        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPriority'):
             self.assertIn(f'data-i18n="{key}"', head)
-        # 表头与行都分两段：数值列一段，桶位 chip 一段；标签只在这里出现
         self.assertIn('<div class="rows-head-main">', head)
-        self.assertIn('<div class="rows-head-chips">', head)
-        # 行内只放控件与 chip：没有 data-i18n 标签，也不再调用这五个文案 key
+        # A–H chip 自明，表头不再写「固定桶位」
+        self.assertNotIn('rowPosition', head)
+        self.assertNotIn('rows-head-chips', page)
+        # 行内只放控件与 chip：没有可见标签；「固定桶位」只作为 chip 组的读屏 aria-label
         row = page[page.index('function rowHTML'):page.index('function renderRows')]
         self.assertNotIn('data-i18n', row)
-        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPosition'):
+        for key in ('rowLine', 'rowShort', 'rowRatio', 'rowPriority'):
             self.assertNotIn(f"t('{key}')", row)
-        self.assertNotIn("t('rowPriority')", row)
+        self.assertIn('''aria-label="${esc(t('rowPosition'))}"''', row)
+        self.assertEqual(row.count("t('rowPosition')"), 1)
         # 375px 下不换行、不出横向滚动条：表头单行省略而不是撑宽
         css = page[page.index('.rows-head{'):page.index('.color-row{')]
         self.assertIn('white-space:nowrap', css)

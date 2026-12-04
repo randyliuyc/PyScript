@@ -7,6 +7,7 @@ docs/specs/bt8-page-totallink.md 第 8 节）。对外只暴露：
 
     PAGE_FILE        页面 HTML 路径
     calc(raw_text)   调用 bt8.linkrun，返回其结果 JSON 文本
+    evaluate(raw_text) 按给定 X 与 8 桶位落位重算单个方案（锁定方案、701 恢复共用）
     build_submit()   组装 TotalLINK linkDMGridRowSubmit 的请求体
     build_pre_submit() 组装配棉要求批量保存的 linkDMGridRowSubmit 请求体
     SAMPLE_PAYLOAD   /api/bt8/sample 的示例输入（本地调试用）
@@ -50,6 +51,11 @@ SAMPLE_PAYLOAD = {
 def calc(raw_text):
     """接收 /api/bt8/calc 的请求体原文，返回 bt8.linkrun 的结果 JSON 文本。"""
     return bt8.linkrun(raw_text)
+
+
+def evaluate(raw_text):
+    """接收 /api/bt8/evaluate 的请求体原文，返回 bt8.evaluate 的结果 JSON 文本（规格 5.6）。"""
+    return bt8.evaluate(raw_text)
 
 
 def build_submit(feature_conf, login_id, para, row_data, payload):

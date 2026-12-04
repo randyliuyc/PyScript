@@ -315,6 +315,78 @@ class Bt8RegressionTests(unittest.TestCase):
             self.assertFalse(plan["priority_ok"])
             self.assertTrue(plan["warnings"])
 
+    # ---------- evaluate（规格 5.6） ----------
+
+    def evaluate(self, data, plan):
+        body = {"data": data, "x": [plan["X1"], plan["X2"], plan["X3"]],
+                "colors": [a["color"] for a in plan["assign"]]}
+        return json.loads(bt8.evaluate(json.dumps(body)))
+
+    def test_evaluate_matches_linkrun(self):
+        """同一排布与 X：evaluate 的指标与 linkrun 一致（数值误差 < 1e-6）。"""
+        for plan in self.out["results"]:
+            got = self.evaluate(DATA, plan)
+            self.assertEqual(got["isSuccess"], 1, got)
+            e = got["plan"]
+            self.assertEqual(e["stage_label"], "evaluate")
+            self.assertNotIn("rank", e)
+            self.assertNotIn("_pcts", e)
+            for key in ("X1", "X2", "X3", "cum_error", "cum_error_pct", "cum_rel_error",
+                        "cum_rel_error_pct", "total_feed_speed_D"):
+                self.assertAlmostEqual(e[key], plan[key], delta=1e-6, msg=key)
+            self.assertEqual(e["priority_ok"], plan["priority_ok"])
+            self.assertEqual(e["warnings"], plan["warnings"])
+            self.assertEqual(e["colors"], plan["colors"])
+            for got_a, want_a in zip(e["assign"], plan["assign"]):
+                self.assertEqual(got_a["bucket"], want_a["bucket"])
+                self.assertEqual(got_a["color"], want_a["color"])
+                self.assertEqual(got_a["x"], want_a["x"])
+                self.assertAlmostEqual(got_a["speed"], want_a["speed"], delta=1e-6)
+
+    def test_evaluate_uses_current_priority_and_targets(self):
+        """锁定方案按当前优先色与目标色比重算，不沿用旧值。"""
+        plan = self.out["results"][0]
+        original = bt8.PRIORITY_REL_THRESHOLD
+        try:
+            bt8.PRIORITY_REL_THRESHOLD = 1e-9
+            data = [dict(item, PRIORITY=1) for item in DATA]
+            e = self.evaluate(data, plan)["plan"]
+        finally:
+            bt8.PRIORITY_REL_THRESHOLD = original
+        self.assertFalse(e["priority_ok"])
+        self.assertTrue(e["warnings"])
+
+        shifted = [dict(item) for item in DATA]
+        shifted[0]["MATRATCALC"] = 20.0
+        e = self.evaluate(shifted, plan)["plan"]
+        self.assertGreater(e["cum_rel_error"], plan["cum_rel_error"])
+
+    def test_evaluate_missing_line(self):
+        body = {"data": DATA, "x": [2, 2, 2],
+                "colors": [20, 20, 30, 30, 40, 40, 77, None]}
+        got = json.loads(bt8.evaluate(json.dumps(body)))
+        self.assertEqual(got["isSuccess"], 0)
+        self.assertEqual(got["code"], "history_row_missing")
+        self.assertEqual(got["errorCode"], "history_row_missing")
+        self.assertEqual(got["errorParams"]["lines"], [77, None])
+
+    def test_evaluate_matches_line_numbers_as_text(self):
+        """行号按文本比较：700 返回字符串行号时也能映射。"""
+        body = {"data": DATA, "x": [2, 2, 2],
+                "colors": ["20", "20", "30", "30", "40", "40", "40", "40"]}
+        got = json.loads(bt8.evaluate(json.dumps(body)))
+        self.assertEqual(got["isSuccess"], 1, got)
+        self.assertEqual([a["color"] for a in got["plan"]["assign"]][:2], [20, 20])
+
+    def test_evaluate_rejects_bad_input(self):
+        for body in ({"data": DATA, "x": [2, 2], "colors": [20] * 8},
+                     {"data": DATA, "x": [2, 0, 2], "colors": [20] * 8},
+                     {"data": DATA, "x": [2, 2, 2], "colors": [20] * 7},
+                     {"data": [], "x": [2, 2, 2], "colors": [20] * 8}):
+            got = json.loads(bt8.evaluate(json.dumps(body)))
+            self.assertEqual(got["isSuccess"], 0, body)
+            self.assertEqual(got["errorCode"], "input_invalid", body)
+
     def test_infeasible_position_reports_error(self):
         data = [
             {"MFMLIN": 10, "MFMDES": "A", "MATRATCALC": 10, "POSITION": "A"},

@@ -90,6 +90,59 @@ process.stdout.write(JSON.stringify(ctx));
 """
 
 
+# 抽出页面里方案合并与落位回填的纯逻辑，在 node 里按场景跑（规格 5.5、5.6）。
+PLAN_LOGIC_JS = r"""
+const fs = require('fs');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+function extract(name){
+  const start = html.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('function not found: ' + name);
+  let depth = 0;
+  for (let i = html.indexOf('{', start); i < html.length; i++) {
+    if (html[i] === '{') depth++;
+    else if (html[i] === '}' && --depth === 0) return html.slice(start, i + 1);
+  }
+  throw new Error('unbalanced braces: ' + name);
+}
+const BUCKETS = ['A','B','C','D','E','F','G','H'];
+const fmt2 = v => Number(v).toFixed(2);
+const state = {rows: [], backfill: null};
+let renders = 0;
+const api = new Function('BUCKETS', 'fmt2', 'state', 'renderRows',
+  ['planKey', 'mergeResults', 'backfillPositions', 'fixedBucketCount'].map(extract).join('\n') +
+  '\nreturn {planKey, mergeResults, backfillPositions, fixedBucketCount};')(
+    BUCKETS, fmt2, state, () => { renders++; });
+const plan = (colors, x, tag) => ({
+  X1: x[0], X2: x[1], X3: x[2], tag,
+  assign: colors.map((c, i) => ({bucket: BUCKETS[i], color: c}))
+});
+const A = [20, 112, 120, 150, 99999, 20, 112, 120];
+const B = [112, 20, 120, 150, 99999, 20, 112, 120];
+const kept = [plan(A, [1.97, 1.29, 2.11], 'locked-A'), plan(B, [2, 2, 2], 'locked-B')];
+const fresh = [
+  plan(A, [1.97, 1.29, 2.11], 'dup-of-locked'),
+  plan(A, [1.98, 1.29, 2.11], 'new-1'),
+  plan(B, [1.5, 1.5, 1.5], 'new-2'),
+  plan(B, [1.5, 1.5, 1.5], 'dup-of-new-2'),
+];
+const merged = api.mergeResults(kept, fresh).map(r => r.tag);
+
+state.rows = [
+  {uid: 1, MFMLIN: 20, POSITION: new Set(['H'])},
+  {uid: 2, MFMLIN: 112, POSITION: new Set(['B', 'G'])},
+  {uid: 3, MFMLIN: 120, POSITION: new Set()},
+  {uid: 4, MFMLIN: 150, POSITION: new Set()},
+  {uid: 5, MFMLIN: 99999, POSITION: new Set()},
+  {uid: 6, MFMLIN: 7, POSITION: new Set(['A'])},
+];
+api.backfillPositions(plan(A, [1.97, 1.29, 2.11]));
+const positions = Object.fromEntries(state.rows.map(r => [r.MFMLIN, [...r.POSITION].sort().join('')]));
+const highlighted = state.backfill ? [...state.backfill.keys()] : [];
+const fixed = api.fixedBucketCount();
+process.stdout.write(JSON.stringify({merged, positions, highlighted, fixed, renders}));
+"""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -554,6 +607,136 @@ class PageServerTests(unittest.TestCase):
             for line in plan['colors']:
                 err = float(line.rsplit('(', 1)[1].rstrip('%)'))
                 self.assertLessEqual(err, limit, line)
+
+    # ---------- evaluate（规格 5.6） ----------
+
+    def post_evaluate(self, body, base=None):
+        status, _, raw = self.request('/api/bt8/evaluate', 'POST', body,
+                                      {'Content-Type': 'application/json'}, base=base)
+        return status, json.loads(raw.decode('utf-8'))
+
+    def test_evaluate_matches_calc(self):
+        """同一排布与 X：/api/bt8/evaluate 与 /api/bt8/calc 的指标一致（< 1e-6）。"""
+        payload = dict(bt8_page.SAMPLE_PAYLOAD, maxtime=5)
+        _, data = self.post_calc(payload)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        for plan in data['results'][:10]:
+            status, got = self.post_evaluate({
+                'data': payload['data'], 'x': [plan['X1'], plan['X2'], plan['X3']],
+                'colors': [a['color'] for a in plan['assign']]})
+            self.assertEqual(status, 200)
+            self.assertEqual(got.get('isSuccess'), 1, got)
+            e = got['plan']
+            self.assertEqual(e['stage_label'], 'evaluate')
+            for key in ('cum_error', 'cum_rel_error', 'total_feed_speed_D'):
+                self.assertAlmostEqual(e[key], plan[key], delta=1e-6, msg=key)
+            self.assertEqual(e['colors'], plan['colors'])
+            self.assertEqual([a['color'] for a in e['assign']],
+                             [a['color'] for a in plan['assign']])
+
+    def test_evaluate_missing_line(self):
+        status, got = self.post_evaluate({
+            'data': bt8_page.SAMPLE_PAYLOAD['data'], 'x': [2, 2, 2],
+            'colors': [20, 20, 112, 112, 120, 150, 99999, 31]})
+        self.assertEqual(status, 200)
+        self.assertEqual(got['isSuccess'], 0)
+        self.assertEqual(got['code'], 'history_row_missing')
+        self.assertEqual(got['errorParams']['lines'], [31])
+
+    def test_evaluate_does_not_wait_for_calc_lock(self):
+        """evaluate 很快，不排在长搜索后面：calc_lock 被占着时照样返回。"""
+        server = self.servers[0][0]
+        server.calc_lock.acquire()
+        try:
+            status, got = self.post_evaluate({
+                'data': bt8_page.SAMPLE_PAYLOAD['data'], 'x': [2, 2, 2],
+                'colors': [20, 20, 112, 112, 120, 150, 99999, 20]})
+        finally:
+            server.calc_lock.release()
+        self.assertEqual(status, 200)
+        self.assertEqual(got.get('isSuccess'), 1, got)
+
+    def test_evaluate_rejects_invalid_input(self):
+        status, got = self.post_evaluate({'data': [], 'x': [2, 2, 2], 'colors': [20] * 8})
+        self.assertEqual(status, 200)
+        self.assertEqual(got['isSuccess'], 0)
+        self.assertEqual(got['errorCode'], 'input_invalid')
+
+    # ---------- 方案锁定与落位回填（规格 5.5、5.6） ----------
+
+    def plan_logic(self):
+        out = subprocess.run(
+            [shutil.which('node'), '-e', PLAN_LOGIC_JS, bt8_page.PAGE_FILE],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_merge_keeps_locked_first_and_dedupes(self):
+        """锁定方案按原次序排最前；与锁定重复的新结果丢弃，新结果之间重复的保留第一个。"""
+        self.assertEqual(self.plan_logic()['merged'],
+                         ['locked-A', 'locked-B', 'new-1', 'new-2'])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_backfill_resets_positions_and_highlights_changes(self):
+        """回填是重设不是追加；只有 POSITION 变了的行高亮；已固定桶位按桶位去重计数。"""
+        got = self.plan_logic()
+        self.assertEqual(got['positions'], {
+            '20': 'AF', '112': 'BG', '120': 'CH', '150': 'D', '99999': 'E', '7': ''})
+        # 112 原本就是 BG，不高亮；行号 7 不在方案里，被清空也算改动
+        self.assertEqual(sorted(got['highlighted']), [1, 3, 4, 5, 6])
+        self.assertEqual(got['fixed'], 8)
+        self.assertEqual(got['renders'], 1)
+
+    def test_plan_table_has_lock_column(self):
+        page = self.page()
+        head = page[page.index('<table class="plan-table">'):page.index('<tbody id="plan-rows">')]
+        self.assertIn('data-i18n="colLock"', head)
+        self.assertEqual(head.count('<col'), 8)   # colgroup + 7 列
+        row = page[page.index('function renderList'):page.index('function selectPlan')]
+        self.assertIn('data-lock="${i}"', row)
+        # 已确认的方案强制勾选且不可取消
+        self.assertIn("${confirmed ? ' disabled' : ''}", row)
+        self.assertIn('isPlanLocked(i)', row)
+        events = page[page.index("refs.planRows.addEventListener('change'"):]
+        self.assertIn('if (isLocked(i)) { box.checked = true; return; }', events)
+
+    def test_run_merges_locked_plans_and_keeps_confirmation(self):
+        page = self.page()
+        run = page[page.index('async function run()'):page.index('function isPlanLocked')]
+        self.assertIn('await evaluateLocked(payload.data)', run)
+        self.assertIn('mergeResults(kept.map(k => k.plan), data.results || [])', run)
+        # 已确认方案跟着新编号走，而不是一律作废
+        self.assertIn('rank: state.results.indexOf(confirmedKept.plan) + 1', run)
+        # 算完自动选中第一个方案，不回填落位
+        self.assertNotIn('backfillPositions', run)
+        locked = page[page.index('async function evaluateLocked'):page.index('function planKey')]
+        self.assertIn("fetch('/api/bt8/evaluate'", locked)
+        # 锁定不写 localStorage
+        self.assertNotIn('localStorage', locked)
+        self.assertNotIn('_locked', page[page.index('function saveState'):page.index('function renderResults')])
+
+    def test_user_selection_backfills_positions(self):
+        page = self.page()
+        select = page[page.index('function selectPlan'):page.index("refs.planRows.addEventListener('click'")]
+        self.assertIn('backfillPositions(state.results[i])', select)
+        ring = page[page.index('function refreshArrangement'):page.index('function updatePicked')]
+        self.assertIn('backfillPositions(currentResult())', ring)
+
+    def test_fixed_bucket_count_above_run_button(self):
+        page = self.page()
+        actions = page[page.index('<div class="actions">'):page.index('id="run"')]
+        self.assertIn('id="fixed-count"', actions)
+        self.assertIn("fixedCount: '已固定 {n} 个桶位'", page)
+        self.assertIn("fixedCount: 'Đã cố định {n} vị trí'", page)
+
+    def test_clear_results_drops_confirmation_and_locks(self):
+        """配棉要求保存后经 clearResults 清空方案、锁定、确认状态与状态条（5.3）。"""
+        page = self.page()
+        clear = page[page.index('function clearResults'):page.index('/* ===================== 表单事件')]
+        for needle in ('state.results = [];', 'state.confirm = null;', 'state.backfill = null;',
+                       'renderBanner();'):
+            self.assertIn(needle, clear)
 
     def test_calc_small_ratio_returns_no_plan(self):
         """0.71% 的小色比低于结构最小单桶比例：没有方案，并说明原因。"""

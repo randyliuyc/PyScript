@@ -490,6 +490,156 @@ def order_in_groups(assign, bucket_constraints):
 
 
 # ======================
+# 单个方案的指标（linkrun 与 evaluate 共用）
+# ======================
+
+def group_speeds(x_vals):
+    """组速度：G0(AB)=1/X1, G1(CD)=1.0, G2(EF)=1/X2, G3(GH)=1/X3"""
+    return [1.0 / x_vals[0], 1.0, 1.0 / x_vals[1], 1.0 / x_vals[2]]
+
+
+def plan_shares(assign, x_vals, num_colors):
+    """给定 8 桶位落位（颜色索引）与 X1/X2/X3，返回 (各色实际占比 0-1, 组速度, D)。
+
+    D = 2·Σw；桶位色比 = w_g / D；单色实际占比 = 该色全部桶位色比之和。
+    """
+    w_map = group_speeds(x_vals)
+    D = float(np.sum(np.array(w_map) * GROUP_SIZES))
+    pcts = [0.0] * num_colors
+    for b_idx, color_idx in enumerate(assign):
+        pcts[color_idx] += w_map[BUCKET_TO_GROUP[b_idx]] / D
+    return pcts, w_map, D
+
+
+def build_plan(json_data, targets, assign, x_vals, stage_label):
+    """按输入、8 桶位落位与 X1/X2/X3 计算一个方案的全部指标（与 linkrun 单个结果同形）。
+
+    返回 (plan, normal_over)：
+    - plan 多带一个内部字段 _pcts（各色实际占比），调用方用完后自行去掉；
+    - normal_over 是超过普通色阈值的 [(相对误差, 颜色索引)]，linkrun 据此剔除方案，
+      evaluate 不剔除、只把它们写进 warnings。
+    """
+    pcts, w_map, D_final = plan_shares(assign, x_vals, len(json_data))
+
+    warnings = []
+    priority_ok = True
+    normal_over = []
+    rel_errs = []
+    for i, item in enumerate(json_data):
+        is_priority = bool(item.get("PRIORITY"))
+        err = relative_error(pcts[i], targets[i])
+        rel_errs.append(err)
+        threshold = PRIORITY_REL_THRESHOLD if is_priority else NORMAL_REL_THRESHOLD
+        if is_priority and err > PRIORITY_REL_THRESHOLD:
+            priority_ok = False
+        if err > threshold + 1e-12:
+            warnings.append(
+                f"{item.get('MFMDES', '')}: 相对误差 {err * 100:.2f}% 超过阈值 {threshold * 100:.2f}%"
+                + ("（优先色）" if is_priority else "")
+            )
+            if not is_priority:
+                normal_over.append((err, i))
+
+    # cum_error 保持原语义（绝对百分点差之和，写入 MFGMATBTS.CUMVAR）；
+    # 另给出相对误差之和，供排序与页面展示。
+    abs_sum = float(np.sum(np.abs(np.array(pcts) - targets)))
+    rel_sum = float(np.sum(rel_errs))
+
+    assign_list = []
+    for i, b_name in enumerate(BUCKETS):
+        g_idx = BUCKET_TO_GROUP[i]
+        color_idx = assign[i]
+        # X 值：AB 取 X1，CD 固定 1.0，EF 取 X2，GH 取 X3
+        x_val = (x_vals[0], 1.0, x_vals[1], x_vals[2])[g_idx]
+        assign_list.append({
+            'bucket': b_name,
+            'color': json_data[color_idx]['MFMLIN'],
+            'colordes': json_data[color_idx].get('MFMDES', ''),
+            'colorsho': json_data[color_idx].get('MFMSHO', ''),
+            'x': round(x_val, 2),
+            'speed': round(w_map[g_idx] / D_final * 100.0, 4)
+        })
+
+    plan = {
+        'X1': round(x_vals[0], 2),
+        'X2': round(x_vals[1], 2),
+        'X3': round(x_vals[2], 2),
+        # cum_error 保持旧语义（绝对差之和，供 MFGMATBTS.CUMVAR）；
+        # cum_rel_error 是各颜色相对误差之和，用于排序与页面「累计相对误差」。
+        # 数值可能极小（如 4.8e-05），保留 4 位小数后即以普通小数输出，
+        # 不会出现科学计数法（E 字符），下游 SQL 可直接转为数字
+        'cum_error': round(abs_sum, 4),
+        'cum_error_pct': round(abs_sum * 100.0, 4),
+        'cum_rel_error': round(rel_sum, 4),
+        'cum_rel_error_pct': round(rel_sum * 100.0, 4),
+        'total_feed_speed_D': round(D_final, 6),
+        'stage_label': stage_label,
+        'priority_ok': priority_ok,
+        'warnings': warnings,
+        'assign': assign_list,
+        'colors': [
+            f"{json_data[i].get('MFMDES', '')}: {round(targets[i] * 100.0, 2)} -> "
+            f"{round(pcts[i] * 100.0, 2)} "
+            f"({format(rel_errs[i] * 100.0, '.2f')}%)"
+            for i in range(len(json_data))
+        ],
+        '_pcts': pcts,
+    }
+    return plan, normal_over
+
+
+def _evaluate_error(message, code, params):
+    payload = {'isSuccess': 0, 'message': message, 'error': message,
+               'code': code, 'errorCode': code, 'errorParams': params}
+    return json.dumps(payload, ensure_ascii=False, allow_nan=False)
+
+
+def evaluate(json_str):
+    """按当前输入、给定 X1/X2/X3 与 8 桶位落位重算单个方案（规格 5.6）。
+
+    输入 {"data": [...], "x": [X1, X2, X3], "colors": [A..H 的 MFMLIN]}；
+    返回 {"isSuccess": 1, "plan": {...}}，plan 与 linkrun 单个结果同形，
+    stage_label 固定为 evaluate。行号在 data 里找不到时返回 history_row_missing。
+    """
+    try:
+        linkargs = json.loads(json_str)
+        json_data = _validate_input(linkargs)[0]
+        x_raw = linkargs.get('x')
+        if not isinstance(x_raw, list) or len(x_raw) != 3:
+            raise ValueError('x 必须是 [X1, X2, X3] 三个数字')
+        try:
+            x_vals = [float(v) for v in x_raw]
+        except (TypeError, ValueError):
+            raise ValueError('x 必须是 [X1, X2, X3] 三个数字')
+        if not all(np.isfinite(v) and v > 0 for v in x_vals):
+            raise ValueError('x 必须是正的有限数字')
+        colors = linkargs.get('colors')
+        if not isinstance(colors, list) or len(colors) != len(BUCKETS):
+            raise ValueError('colors 必须按 A–H 顺序给 8 个 MFMLIN')
+    except (json.JSONDecodeError, ValueError) as exc:
+        return _evaluate_error(f'输入错误: {exc}', 'input_invalid', {'detail': str(exc)})
+
+    index_of = {}
+    for i, item in enumerate(json_data):
+        index_of.setdefault(str(item['MFMLIN']), i)
+    missing = []
+    for c in colors:
+        if (c is None or str(c) not in index_of) and c not in missing:
+            missing.append(c)
+    if missing:
+        return _evaluate_error(
+            f"落位行号在当前输入里找不到：{', '.join(str(c) for c in missing)}",
+            'history_row_missing', {'lines': missing})
+
+    targets_raw = np.array([float(item['MATRATCALC']) for item in json_data])
+    targets = targets_raw / targets_raw.sum()
+    assign = [index_of[str(c)] for c in colors]
+    plan, _ = build_plan(json_data, targets, assign, x_vals, 'evaluate')
+    plan.pop('_pcts')
+    return json.dumps({'isSuccess': 1, 'plan': plan}, ensure_ascii=False, allow_nan=False)
+
+
+# ======================
 # 主运行接口
 # ======================
 
@@ -508,7 +658,6 @@ def linkrun(json_str):
     # 目标比例归一化
     raw_targets = np.array([float(item["MATRATCALC"]) for item in json_data])
     targets = raw_targets / raw_targets.sum()
-    targets_pct = targets * 100.0
 
     # 结构下界预检：单色至少占 1 个桶位，占比不可能低于当前结构的单桶最小值。
     # 低于它的颜色（如 0.71%）无论怎么搜索都放不进去，先给出明确结论，
@@ -616,92 +765,24 @@ def linkrun(json_str):
             constraint_rejected += 1
             continue
 
-        # 组速度按最终位置计算：G0(AB)=1/X1, G1(CD)=1.0, G2(EF)=1/X2, G3(GH)=1/X3
-        w_map = [1.0 / final_x[0], 1.0, 1.0 / final_x[1], 1.0 / final_x[2]]
-        D_final = float(np.sum(np.array(w_map) * GROUP_SIZES))
-
-        # 单色相对误差判定：
-        # - 普通色超出阈值 → 该方案不可行，直接丢弃（小色比不会被放过）
-        # - 优先色超出阈值 → 保留方案但记为「优先色未达标」，排到后面
-        warnings = []
-        priority_ok = True
-        normal_over = False
-        for i, item in enumerate(json_data):
-            is_priority = bool(item.get("PRIORITY"))
-            err = relative_error(s['final_pcts'][i], targets[i])
-            threshold = PRIORITY_REL_THRESHOLD if is_priority else NORMAL_REL_THRESHOLD
-            if is_priority and err > PRIORITY_REL_THRESHOLD:
-                priority_ok = False
-            if err > threshold + 1e-12:
-                warnings.append(
-                    f"{item.get('MFMDES', '')}: 相对误差 {err * 100:.2f}% 超过阈值 {threshold * 100:.2f}%"
-                    + ("（优先色）" if is_priority else "")
-                )
-                if not is_priority:
-                    normal_over = True
-                    if closest_error is None or err < closest_error[0]:
-                        closest_error = (
-                            err,
-                            item.get('MFMDES', '').strip() or item.get('MFMLIN', ''),
-                            targets[i] * 100.0,
-                            s['final_pcts'][i] * 100.0,
-                        )
+        plan, normal_over = build_plan(json_data, targets, final_assign, final_x,
+                                       s.get('stage_label', 'Unknown'))
+        # 普通色超出阈值 → 该方案不可行，直接丢弃（小色比不会被放过）；
+        # 优先色超出阈值只记为「优先色未达标」，方案保留并排到后面
         if normal_over:
             error_rejected += 1
+            for err, i in normal_over:
+                if closest_error is None or err < closest_error[0]:
+                    item = json_data[i]
+                    closest_error = (
+                        err,
+                        item.get('MFMDES', '').strip() or item.get('MFMLIN', ''),
+                        targets[i] * 100.0,
+                        plan['_pcts'][i] * 100.0,
+                    )
             continue
-
-        # cum_error 保持原语义（绝对百分点差之和，写入 MFGMATBTS.CUMVAR）；
-        # 另给出相对误差之和，供排序与页面展示。
-        abs_sum = float(np.sum(np.abs(np.array(s['final_pcts']) - targets)))
-        rel_sum = float(np.sum([
-            relative_error(s['final_pcts'][i], targets[i])
-            for i in range(len(json_data))
-        ]))
-
-        assign_list = []
-        for i, b_name in enumerate(BUCKETS):
-            g_idx = BUCKET_TO_GROUP[i]
-            color_idx = final_assign[i]
-
-            # X 值显示逻辑
-            if i in [0, 1]: x_val = final_x[0]          # AB: X1
-            elif i in [2, 3]: x_val = 1.0                # CD: 固定1.0
-            elif i in [4, 5]: x_val = final_x[1]          # EF: X2
-            else: x_val = final_x[2]                      # GH: X3
-
-            assign_list.append({
-                'bucket': b_name,
-                'color': json_data[color_idx]['MFMLIN'],
-                'colordes': json_data[color_idx].get('MFMDES', ''),
-                'colorsho': json_data[color_idx].get('MFMSHO', ''),
-                'x': round(x_val, 2),
-                'speed': round(w_map[g_idx] / D_final * 100.0, 4)
-            })
-
-        final_results.append({
-            'X1': round(final_x[0], 2),
-            'X2': round(final_x[1], 2),
-            'X3': round(final_x[2], 2),
-            # cum_error 保持旧语义（绝对差之和，供 MFGMATBTS.CUMVAR）；
-            # cum_rel_error 是各颜色相对误差之和，用于排序与页面「累计相对误差」。
-            # 数值可能极小（如 4.8e-05），保留 4 位小数后即以普通小数输出，
-            # 不会出现科学计数法（E 字符），下游 SQL 可直接转为数字
-            'cum_error': round(abs_sum, 4),
-            'cum_error_pct': round(abs_sum * 100.0, 4),
-            'cum_rel_error': round(rel_sum, 4),
-            'cum_rel_error_pct': round(rel_sum * 100.0, 4),
-            'total_feed_speed_D': round(D_final, 6),
-            'stage_label': s.get('stage_label', 'Unknown'),
-            'priority_ok': priority_ok,
-            'warnings': warnings,
-            'assign': assign_list,
-            'colors': [
-                f"{json_data[i].get('MFMDES', '')}: {round(targets_pct[i], 2)} -> "
-                f"{round(s['final_pcts'][i] * 100.0, 2)} "
-                f"({format(relative_error(s['final_pcts'][i], targets[i]) * 100.0, '.2f')}%)"
-                for i in range(len(json_data))
-            ]
-        })
+        plan.pop('_pcts')
+        final_results.append(plan)
 
     if not final_results:
         elapsed = time.time() - start_time

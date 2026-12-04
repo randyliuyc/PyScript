@@ -14,7 +14,7 @@ TotalLINK 本地操作页面服务 —— 环境级入口
 - 转发：把页面确认的方案组装成 linkDMGridRowSubmit 请求体提交 TotalLINK
 
 每个功能是一个模块（如 BROTEX/bt8_page.py），只提供
-PAGE_FILE / calc / build_submit / SAMPLE_PAYLOAD；
+PAGE_FILE / calc / evaluate / build_submit / SAMPLE_PAYLOAD；
 超时、Origin 校验、linkResult 判定等公共逻辑都在这里。
 """
 
@@ -476,6 +476,8 @@ class Handler(BaseHTTPRequestHandler):
         name, action = self._feature_api(path)
         if name and action == 'calc':
             return self._handle_calc(name)
+        if name and action == 'evaluate':
+            return self._handle_evaluate(name)
         if name and action == 'input':
             return self._handle_input(name)
         if name and action == 'preinput':
@@ -546,6 +548,29 @@ class Handler(BaseHTTPRequestHandler):
                 result = json.dumps(
                     {'isSuccess': 0, 'message': f'计算失败：{type(exc).__name__}: {exc}'},
                     ensure_ascii=False)
+        self._send_json_text(result)
+
+    def _handle_evaluate(self, name):
+        """按给定 X 与落位重算单个方案（规格 5.6）。
+
+        计算量很小，不进 calc_lock，免得排在长搜索后面。
+        """
+        raw = self._read_body()
+        if raw is None:
+            return
+        module = self.server.features[name]
+        if not hasattr(module, 'evaluate'):
+            return self._not_found()
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            return self._send_json({'isSuccess': 0, 'message': '请求体必须是 UTF-8 文本'})
+        try:
+            result = module.evaluate(text)
+        except Exception as exc:  # 防御：异常也返回 JSON
+            result = json.dumps(
+                {'isSuccess': 0, 'message': f'重算失败：{type(exc).__name__}: {exc}'},
+                ensure_ascii=False)
         self._send_json_text(result)
 
     # ---------- 输入查询 ----------

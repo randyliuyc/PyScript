@@ -484,7 +484,7 @@ tbody tr:last-child td{border-bottom:none}
           </label>
           <label class="field">
             <span class="lab">maxtime <em data-i18n="hintMaxtime">秒</em></span>
-            <input class="inp num" id="maxtime" type="number" step="1" min="1" value="30">
+            <input class="inp num" id="maxtime" type="number" step="1" min="1" value="10">
           </label>
           <label class="field">
             <span class="lab">seed <em data-i18n="hintSeed">随机种子</em></span>
@@ -1060,7 +1060,7 @@ const LINK_ERROR_KEYS = {
 };
 
 const SAMPLE = {
-  xmin: 1.03, xmax: 3.5, seed: 0, maxtime: 30,
+  xmin: 1.03, xmax: 3.5, seed: 0, maxtime: 10,
   data: [
     {MFMLIN: 20, MFMDES: 'FWP 特白条 UVA009BY', MFMSHO: 'FWP 特白条', MATRATCALC: 28, PRIORITY: 0, POSITION: ''},
     {MFMLIN: 112, MFMDES: '再生白涤纶 BROSRPET-24080102-2 1.56DTEX*38MM百隆金和泰', MFMSHO: '再生白涤纶', MATRATCALC: 25.03, PRIORITY: 0, POSITION: ''},
@@ -1304,7 +1304,7 @@ function applyRows(rows){
 function applySearch(p){
   refs.xmin.value = p && p.xmin != null ? p.xmin : 1.03;
   refs.xmax.value = p && p.xmax != null ? p.xmax : 3.5;
-  refs.maxtime.value = p && p.maxtime != null ? p.maxtime : 30;
+  refs.maxtime.value = p && p.maxtime != null ? p.maxtime : 10;
   refs.seed.value = p && p.seed != null ? p.seed : 0;
 }
 

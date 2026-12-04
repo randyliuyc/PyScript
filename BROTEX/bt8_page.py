@@ -32,7 +32,7 @@ SAMPLE_PAYLOAD = {
     'xmin': 1.03,
     'xmax': 3.5,
     'seed': 0,
-    'maxtime': 30,
+    'maxtime': 10,
     'data': [
         {'MFMLIN': 20, 'MFMDES': 'FWP 特白条 UVA009BY', 'MFMSHO': 'FWP 特白条',
          'MATRATCALC': 28.0, 'PRIORITY': 0, 'POSITION': ''},
@@ -51,6 +51,11 @@ SAMPLE_PAYLOAD = {
 def calc(raw_text):
     """接收 /api/bt8/calc 的请求体原文，返回 bt8.linkrun 的结果 JSON 文本。"""
     return bt8.linkrun(raw_text)
+
+
+def set_pool(pool, workers):
+    """把 page_server 的常驻进程池转交给算法模块（规格 5.2）。"""
+    bt8.set_pool(pool, workers)
 
 
 def evaluate(raw_text):

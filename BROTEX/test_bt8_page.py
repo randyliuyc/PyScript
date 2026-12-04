@@ -297,6 +297,11 @@ class PageServerTests(unittest.TestCase):
 
     @classmethod
     def start_server(cls, settings):
+        # 单测不需要真的开 16 个进程；默认按单进程跑，进程池行为另行实测。
+        settings = dict(settings)
+        server_conf = dict(settings.get('server') or {})
+        server_conf.setdefault('workers', 1)
+        settings['server'] = server_conf
         server = page_server.make_server('127.0.0.1', 0, settings=settings)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -1534,6 +1539,24 @@ class PageServerTests(unittest.TestCase):
                       ('https://link.bros.cn', 'https://linkdev.bros.cn'))
         # BROSDEV 上 linkDMGridRowSubmit 实测约 50 秒返回，超时必须明显大于它
         self.assertGreaterEqual(settings['totallink']['timeout'], 60)
+
+    def test_server_workers_setting(self):
+        """workers 默认 16，限制 1–32；1 表示单进程（issue #11）。"""
+        self.assertEqual(page_server.server_workers({}), 16)
+        self.assertEqual(page_server.server_workers({'server': {'workers': 1}}), 1)
+        self.assertEqual(page_server.server_workers({'server': {'workers': 0}}), 1)
+        self.assertEqual(page_server.server_workers({'server': {'workers': 64}}), 32)
+        self.assertEqual(page_server.server_workers({'server': {'workers': 'bad'}}), 16)
+
+    def test_set_pool_delegates_to_algorithm(self):
+        """page_server 注入的池要真正落到 bt8 算法模块，而不是只停在 bt8_page。"""
+        marker = object()
+        try:
+            bt8_page.set_pool(marker, 2)
+            self.assertIs(bt8_page.bt8._POOL, marker)
+            self.assertEqual(bt8_page.bt8._POOL_WORKERS, 2)
+        finally:
+            bt8_page.set_pool(None, 1)
 
     def test_sample_payload_is_valid(self):
         """页面「载入示例」与 /api/bt8/sample 依赖的内置输入本身应能算出结果。"""

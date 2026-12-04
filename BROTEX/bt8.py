@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import itertools
 import time
 import json
@@ -18,12 +19,26 @@ import scipy.optimize
 SEED_REL_TOL = 0.10          # 种子阶段单色相对误差容差 10%（粗筛，需大于验收阈值）
 PRUNE_REL_MARGIN = 0.20      # 回溯剪枝的相对余量 20%，必须大于 SEED_REL_TOL
 TOP_N = 100                   # 结果返回的数量
+SEED_EXPLORE_ROUNDS = 200     # 随机起点探索轮数（并行时按 worker 数切块）
+SEED_LOCAL_ROUNDS = 100       # 局部细化轮数（并行时按 worker 数切块）
 MAX_PER_X_SIGNATURE = 5      # 每种 X 区域签名最多保留的种子数
 PRIORITY_REL_THRESHOLD = 0.02    # 优先色相对误差阈值 2%
 NORMAL_REL_THRESHOLD = 0.05      # 普通色相对误差阈值 5%
 INFEASIBLE_COST = 10.0       # 搜索中「无可行分配」的目标值，必须高于任何可行解
 D_RANGE = (0.5, 10.0)
-MAX_RUNTIME = 30             # 默认最大运行时间（秒），可由输入 maxtime 覆盖
+MAX_RUNTIME = 10             # 默认最大运行时间（秒），可由输入 maxtime 覆盖
+
+# page_server 启动时建好的常驻进程池；直接调用 linkrun（单测、命令行）时为 None，
+# 走原来的单进程路径。池与 worker 数由 set_pool 注入。
+_POOL = None
+_POOL_WORKERS = 1
+
+
+def set_pool(pool, workers):
+    """注入常驻进程池；workers=1 或 pool=None 时退回单进程。"""
+    global _POOL, _POOL_WORKERS
+    _POOL = pool
+    _POOL_WORKERS = max(1, int(workers))
 
 # 物理结构定义
 BUCKETS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
@@ -240,13 +255,16 @@ def select_diverse_top(results, top_n=TOP_N):
     
     return sorted_results[:top_n]
 
-def find_seeds_scipy(targets, num_colors, pos_constraints, bounds, rng=None, deadline=None, verbose=False):
+def find_seeds_scipy(targets, num_colors, pos_constraints, bounds, rng=None, deadline=None, verbose=False,
+                     explore_range=None, local_range=None, include_grid=True):
     """
     使用 scipy.optimize.minimize (Nelder-Mead) 进行多起点局部优化搜索
 
     rng: random.Random 实例；不传时使用固定种子，保证同一输入结果可复现
     deadline: 绝对时间戳（time.time() 基准）；不传时使用 MAX_RUNTIME 默认预算
     verbose: 是否输出诊断信息
+    explore_range / local_range: (start, end) 迭代区间；并行时每块只跑自己的一段
+    include_grid: 是否跑确定性粗网格；并行时只让第一块跑，避免重复
     """
     rng = rng or random.Random(0)
     eval_cache = {}
@@ -301,14 +319,16 @@ def find_seeds_scipy(targets, num_colors, pos_constraints, bounds, rng=None, dea
 
     # 确定性粗网格：每维 5 个点（含边界），共 125 点。
     # 只在盒子的角落/边缘有解时（例如 8 色等分），随机起点容易漏掉。
-    grid_axes = [np.linspace(b[0], b[1], 5) for b in scipy_bounds]
-    for gx1 in grid_axes[0]:
-        for gx2 in grid_axes[1]:
-            for gx3 in grid_axes[2]:
-                objective([round(float(gx1), 2), round(float(gx2), 2), round(float(gx3), 2)])
+    # 并行时只由第一块执行，其余块直接跑各自分到的随机起点。
+    if include_grid:
+        grid_axes = [np.linspace(b[0], b[1], 5) for b in scipy_bounds]
+        for gx1 in grid_axes[0]:
+            for gx2 in grid_axes[1]:
+                for gx3 in grid_axes[2]:
+                    objective([round(float(gx1), 2), round(float(gx2), 2), round(float(gx3), 2)])
 
-    n_explore = 200
-    for i in range(n_explore):
+    exp_start, exp_end = (0, SEED_EXPLORE_ROUNDS) if explore_range is None else explore_range
+    for i in range(exp_start, exp_end):
         if time.time() > explore_deadline:
             if verbose:
                 print(f"[bt8] 探索阶段超时，已运行 {time.time() - start_time:.1f} 秒，共 {i} 轮")
@@ -322,8 +342,8 @@ def find_seeds_scipy(targets, num_colors, pos_constraints, bounds, rng=None, dea
             options={'maxiter': 150, 'xatol': 0.01, 'fatol': 0.0001}
         )
 
-    n_local = 100
-    for i in range(n_local):
+    loc_start, loc_end = (0, SEED_LOCAL_ROUNDS) if local_range is None else local_range
+    for i in range(loc_start, loc_end):
         if time.time() > deadline:
             if verbose:
                 print(f"[bt8] 局部搜索超时，已运行 {time.time() - start_time:.1f} 秒，共 {i} 轮")
@@ -373,6 +393,28 @@ def find_seeds_scipy(targets, num_colors, pos_constraints, bounds, rng=None, dea
             print("[bt8] 所有 X 组合均未通过物理约束或无法分配颜色")
 
     return seeds
+
+
+def _seed_chunk(args):
+    """进程池里跑一块种子搜索。
+
+    每块的随机数由 (seed, 块索引) 派生，迭代区间固定切分，合并顺序固定，
+    所以同一版本、同一输入、同一 seed 的结果稳定。粗网格只由第 0 块执行。
+    """
+    (targets, num_colors, pos_constraints, bounds,
+     seed, index, count, deadline, verbose) = args
+    digest = hashlib.sha256(f'{seed}:{index}'.encode('utf-8')).digest()
+    rng = random.Random(int.from_bytes(digest[:8], 'big'))
+    exp_range = (SEED_EXPLORE_ROUNDS * index // count,
+                 SEED_EXPLORE_ROUNDS * (index + 1) // count)
+    loc_range = (SEED_LOCAL_ROUNDS * index // count,
+                 SEED_LOCAL_ROUNDS * (index + 1) // count)
+    return find_seeds_scipy(
+        targets, num_colors, pos_constraints, bounds,
+        rng=rng, deadline=deadline, verbose=False,
+        explore_range=exp_range, local_range=loc_range,
+        include_grid=(index == 0))
+
 
 # ======================
 # 输入校验与结果契约
@@ -709,9 +751,21 @@ def linkrun(json_str):
         'x3': (xmin, xmax)
     }
 
-    seeds = find_seeds_scipy(
-        targets, len(json_data), pos_constraints, bounds,
-        rng=rng, deadline=deadline, verbose=verbose)
+    if _POOL is not None and _POOL_WORKERS > 1:
+        chunk_args = [
+            (targets, len(json_data), pos_constraints, bounds,
+             seed, i, _POOL_WORKERS, deadline, verbose)
+            for i in range(_POOL_WORKERS)
+        ]
+        chunk_seeds = _POOL.map(_seed_chunk, chunk_args)
+        seeds = [s for group in chunk_seeds for s in group]
+        if verbose:
+            print(f"[bt8] 并行搜索 {_POOL_WORKERS} 块，共 {len(seeds)} 个种子，"
+                  f"运行时间 {time.time() - start_time:.1f} 秒")
+    else:
+        seeds = find_seeds_scipy(
+            targets, len(json_data), pos_constraints, bounds,
+            rng=rng, deadline=deadline, verbose=verbose)
 
     # 检查是否有有效结果
     if not seeds:

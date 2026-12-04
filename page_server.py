@@ -22,6 +22,7 @@ import argparse
 import html
 import importlib
 import json
+import multiprocessing
 import os
 import socket
 import sys
@@ -227,6 +228,16 @@ def server_address(settings):
     except (TypeError, ValueError):
         port = DEFAULT_PORT
     return host, port
+
+
+def server_workers(settings):
+    """搜索进程池 worker 数：默认 16，限制在 1–32；1 退回单进程。"""
+    conf = _section(settings, 'server')
+    try:
+        workers = int(conf.get('workers', 16))
+    except (TypeError, ValueError):
+        workers = 16
+    return max(1, min(32, workers))
 
 
 def page_config(settings, name):
@@ -452,6 +463,28 @@ class PageServer(ThreadingHTTPServer):
         self.settings = {} if settings is None else settings
         self.features = dict(FEATURES if features is None else features)
         self.calc_lock = threading.Lock()
+        self.workers = server_workers(self.settings)
+        self.worker_pool = None
+        if self.workers > 1:
+            try:
+                self.worker_pool = multiprocessing.Pool(processes=self.workers)
+            except OSError:
+                self.worker_pool = None
+        for module in self.features.values():
+            setter = getattr(module, 'set_pool', None)
+            if setter:
+                setter(self.worker_pool, self.workers if self.worker_pool else 1)
+
+    def server_close(self):
+        pool, self.worker_pool = self.worker_pool, None
+        for module in self.features.values():
+            setter = getattr(module, 'set_pool', None)
+            if setter:
+                setter(None, 1)
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):

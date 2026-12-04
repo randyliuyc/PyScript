@@ -15,6 +15,13 @@
         "dmCode": "TMESMFGPLN10X727X",
         "dmNum": 700
       },
+      "history": {
+        "input": {
+          "api": "/api/DataModel/linkDMDatasetResult",
+          "dmCode": "TMESMFGPLN10X727X",
+          "dmNum": 701
+        }
+      },
       "pre": {
         "input": {
           "api": "/api/DataModel/linkDMDatasetResult",

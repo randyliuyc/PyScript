@@ -769,6 +769,13 @@ const I18N = {
     confirmLabel: '确认方案 {rank}',
     confirmSwitchNote: '提交后 TotalLINK 以方案 <b>{rank}</b> 为准',
     bannerConfirmed: '方案 {rank} 已确认，可以关闭页面',
+    bannerRestored: '上次已确认方案 {rank}',
+    confirmRestored: '上次已确认（{info}）；排布已锁定',
+    confirmRestoredPlain: '上次已确认；排布已锁定',
+    historyTargetChanged: '；目标色比已变化，误差已按当前目标重算',
+    historyRowsChanged: '上次确认方案的颜色行已变化，无法恢复',
+    historyFailed: '未能读取上次确认方案',
+    runmetaRestored: '已恢复上次确认方案',
     ringGhostTitle: '桶位 {bucket} · {group} 组',
     ringSwapAria: '桶位 {bucket}，点击与同组另一桶位对换',
     ringGroupAria: '{group} 组，牵伸 {value}，点击选中',
@@ -948,6 +955,13 @@ const I18N = {
     confirmLabel: 'Xác nhận phương án {rank}',
     confirmSwitchNote: 'Sau khi gửi, TotalLINK lấy phương án <b>{rank}</b> làm chuẩn',
     bannerConfirmed: 'Phương án {rank} đã được xác nhận, có thể đóng trang',
+    bannerRestored: 'Phương án đã xác nhận lần trước {rank}',
+    confirmRestored: 'Đã xác nhận lần trước ({info}); bố trí đã khóa',
+    confirmRestoredPlain: 'Đã xác nhận lần trước; bố trí đã khóa',
+    historyTargetChanged: '; tỷ lệ màu mục tiêu đã thay đổi, sai số đã được tính lại theo mục tiêu hiện tại',
+    historyRowsChanged: 'Dòng màu của phương án đã xác nhận lần trước đã thay đổi, không thể khôi phục',
+    historyFailed: 'Không đọc được phương án đã xác nhận lần trước',
+    runmetaRestored: 'Đã khôi phục phương án đã xác nhận lần trước',
     ringGhostTitle: 'Vị trí {bucket} · nhóm {group}',
     ringSwapAria: 'Vị trí {bucket}, bấm để đổi với vị trí còn lại trong nhóm',
     ringGroupAria: 'Nhóm {group}, kéo duỗi {value}, bấm để chọn',
@@ -1058,7 +1072,8 @@ const SAMPLE = {
 
 /* 服务端注入的配置（page_server.py 写在 <body> 开头）；直接打开 HTML 文件时没有 */
 const SERVER = window.SERVER_CONFIG || {confirmEnabled: false, confirmReason: '', confirmReasonCode: 'no_base_url',
-                                        preEnabled: false, preReason: '', preReasonCode: 'no_base_url'};
+                                        preEnabled: false, preReason: '', preReasonCode: 'no_base_url',
+                                        historyEnabled: false, historyReason: '', historyReasonCode: 'no_base_url'};
 
 /* ===================== 状态 ===================== */
 const state = {
@@ -1073,7 +1088,9 @@ const state = {
   platform: false,  // 由 TotalLINK 打开：输入只读、方案可回传
   ctx: {loginID: '', para: [], rowData: null, data: null,
         dataValid: false, paraValid: false, rowDataValid: false, errors: []},
-  confirm: null,       // {rank, at, status, rowsAffected} —— 全页唯一的最终确认
+  confirm: null,       // {rank, at, status, rowsAffected} —— 全页唯一的最终确认；
+                       // 从 701 恢复的是 {rank, restored: true, user, time, targetChanged}，没有 at/status
+  history: {started: false, pending: null, epoch: 0},  // 701 恢复（规格 5.4）：只在首次取到 700 后查一次
   confirmError: null,  // {rank, message: {key,vars}|{raw}}
   confirming: 0,       // 正在提交的方案 rank，0 表示没有
   runmeta: {key: 'notCalculated'},  // 结果区右上角状态，随语言重绘
@@ -1407,6 +1424,9 @@ function clearResults(){
   state.confirm = null;
   state.confirmError = null;
   state.backfill = null;
+  // 进行中的 701 恢复作废：它是按旧输入算的（配棉要求保存后重取 700 也走这里）
+  state.history.epoch = (state.history.epoch || 0) + 1;
+  state.history.pending = null;
   renderBanner();
   state.errorInfo = null;
   state.formIssues = [];
@@ -1642,6 +1662,8 @@ async function run(){
     refs.run.disabled = false;
     refs.run.textContent = t('btnRun');
     refs.loading.hidden = true;
+    // 计算期间到达的 701 恢复：等本次结果落定后再放到第一位（规格 5.4，恢复与计算互不阻塞）
+    if (state.history.pending) applyHistory();
   }
 }
 
@@ -1692,6 +1714,156 @@ function mergeResults(kept, fresh){
     out.push(r);
   }
   return out;
+}
+
+/* ---------- 上次确认方案的恢复（701，规格 5.4，ADR-0005） ---------- */
+/* 以下六个是纯逻辑（单测在 node 里抽出来跑），不读页面状态 */
+
+/* RESFLG：DataSet 把 bit 序列化成布尔，也兼容 1 / "1" / "true" */
+function isHistoryConfirmed(v){
+  return v === true || v === 1 || ['1', 'true'].includes(String(v ?? '').trim().toLowerCase());
+}
+
+/* 取 RESFLG=1 的行；多行时取 RESNUM 最大的一个，没有返回 null */
+function pickConfirmedHistory(rows){
+  let best = null;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !isHistoryConfirmed(row.RESFLG)) continue;
+    if (!best || num(row.RESNUM) > num(best.RESNUM)) best = row;
+  }
+  return best;
+}
+
+/* 8 个桶位行号（701 列 MFMLINA–MFMLINH，按 A–H 顺序取）映射到当前 700 的 MFMLIN。
+   按行号文本比较，不按颜色名称兜底；缺行号或找不到的桶位记进 missing */
+function mapHistoryLines(row, data){
+  const colors = [];
+  const missing = [];
+  for (const b of 'ABCDEFGH') {
+    const raw = row ? row['MFMLIN' + b] : null;
+    const text = raw == null ? '' : String(raw).trim();
+    const hit = text === '' ? null : (data || []).find(d => String(d.MFMLIN).trim() === text);
+    if (hit) colors.push(hit.MFMLIN);
+    else missing.push(b);
+  }
+  return {colors, missing};
+}
+
+/* X1/X2/X3 必须是正数，否则返回 null（视为读取失败） */
+function historyX(row){
+  const x = ['X1', 'X2', 'X3'].map(k => (row && row[k] != null && String(row[k]).trim() !== '') ? Number(row[k]) : NaN);
+  return x.every(v => Number.isFinite(v) && v > 0) ? x : null;
+}
+
+/* 701 的 CUMVAR 存的是 cum_error（比例，绝对差之和），换成百分点再与重算的 cum_error_pct 比；
+   相差超过 0.01 个百分点即认为目标色比变过。CUMVAR 为空无法判断，不提示 */
+function historyTargetChanged(cumvar, cumErrorPct){
+  if (cumvar == null || String(cumvar).trim() === '') return false;
+  const before = Number(cumvar) * 100;
+  const now = Number(cumErrorPct);
+  if (!Number.isFinite(before) || !Number.isFinite(now)) return false;
+  return Math.abs(before - now) > 0.01 + 1e-9;
+}
+
+/* CRETIM 形如 2026-11-27T19:56:25.66，显示到分钟 */
+function historyTimeText(v){
+  const s = String(v ?? '').trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : s;
+}
+
+/* 只有尚无结果、也没在计算时才在状态区给一行提示，不打断用户已经开始的计算 */
+function historyNotice(key){
+  if (state.running || state.results.length) return;
+  setRunmeta(key);
+}
+
+/* 平台模式首次取到 700 后调用一次：查 701 → 选行 → 映射 → evaluate 重算 → 放到第一位。
+   失败只给一行提示，不阻断计算与确认，不设重试 */
+async function loadHistory(){
+  if (state.history.started || !SERVER.historyEnabled) return;
+  if (!state.ctx.loginID || !state.ctx.inputParams) return;
+  state.history.started = true;
+  const epoch = state.history.epoch;
+  const stale = () => state.history.epoch !== epoch;
+  const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
+  const data = buildPayload().payload.data;
+  let row;
+  let plan;
+  try {
+    const res = await fetch('/api/bt8/history', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({loginID: state.ctx.loginID, MFGNUM: mfgnum, MFBLIN: mfblin, YARNGRP: yarngrp})
+    });
+    const body = await res.json();
+    if (body.isSuccess !== 1) throw new Error(body.message || `HTTP ${res.status}`);
+    row = pickConfirmedHistory(body.rows);
+    if (!row) return;   // 从没确认过：不提示
+    const mapped = mapHistoryLines(row, data);
+    if (mapped.missing.length) {
+      if (!stale()) historyNotice('historyRowsChanged');
+      return;
+    }
+    const x = historyX(row);
+    if (!x) throw new Error('X1/X2/X3');
+    const ev = await fetch('/api/bt8/evaluate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({data, x, colors: mapped.colors})
+    });
+    const evBody = await ev.json();
+    if (evBody.isSuccess !== 1 || !evBody.plan) {
+      if (evBody.code === 'history_row_missing') {
+        if (!stale()) historyNotice('historyRowsChanged');
+        return;
+      }
+      throw new Error(evBody.message || `HTTP ${ev.status}`);
+    }
+    plan = evBody.plan;
+  } catch (_) {
+    if (!stale()) historyNotice('historyFailed');
+    return;
+  }
+  if (stale()) return;
+  state.history.pending = {
+    plan,
+    data,
+    user: String(row.CREUSR ?? '').trim(),
+    time: historyTimeText(row.CRETIM),
+    targetChanged: historyTargetChanged(row.CUMVAR, plan.cum_error_pct)
+  };
+  if (!state.running) applyHistory();
+}
+
+/* 把恢复的方案放到 results 第一位：锁定并标为已确认（环锁定）。
+   本次会话已经确认过别的方案时以本次为准，不再恢复 */
+function applyHistory(){
+  const p = state.history.pending;
+  state.history.pending = null;
+  if (!p || state.confirm) return;
+  const plan = Object.assign(p.plan, {_locked: true});
+  const current = state.results[state.selected] || null;
+  state.results = mergeResults([plan], state.results);
+  if (!state.sent) state.sent = p.data;
+  state.confirm = {rank: 1, restored: true, user: p.user, time: p.time, targetChanged: p.targetChanged};
+  state.confirmError = null;
+  const keep = current ? state.results.indexOf(current) : -1;
+  state.selected = keep >= 0 ? keep : 0;
+  state.picked = null;
+  if (state.runmeta.key === 'runmeta') {
+    setRunmeta('runmeta', {...state.runmeta.vars, n: state.results.length});
+  } else if (refs.error.hidden) {
+    setRunmeta('runmetaRestored');
+  }
+  // 计算失败的错误面板还开着时不抢走它；方案已在 results 里，下次计算照常合并
+  if (refs.error.hidden) {
+    refs.empty.hidden = true;
+    refs.output.hidden = false;
+  }
+  renderDetail();
+  renderList();
+  renderBanner();
 }
 
 /* info 是消息对象；非 JSON 之类由页面产生的错误带 i18n 属性，切换语言时能重绘 */
@@ -1903,6 +2075,13 @@ function renderConfirmControl(rank){
   }
 
   const c = state.confirm;
+  if (c && c.rank === rank && c.restored) {
+    // 从 701 恢复的确认：本次会话没有提交动作，不显示「已于 HH:MM 提交」（规格 7.1）
+    const info = [c.user, c.time].filter(Boolean).join(' · ');
+    return `<div class="plan-confirm" data-state="confirmed">
+      <span class="confirm-text">${esc(info ? t('confirmRestored', {info}) : t('confirmRestoredPlain'))}</span>
+    </div>`;
+  }
   if (c && c.rank === rank) {
     const time = [c.at.getHours(), c.at.getMinutes()]
       .map(n => String(n).padStart(2, '0')).join(':');
@@ -2003,7 +2182,15 @@ function renderBanner(){
     refs.banner.textContent = '';
     return;
   }
-  refs.banner.textContent = t('bannerConfirmed', {rank: String(state.confirm.rank).padStart(2, '0')});
+  const c = state.confirm;
+  const rank = String(c.rank).padStart(2, '0');
+  if (c.restored) {
+    // 上次已确认方案 NN · 计算人 · 时间（计算人为空省略该段），目标变过再追加一句（规格 5.4）
+    const text = [t('bannerRestored', {rank}), c.user, c.time].filter(Boolean).join(' · ');
+    refs.banner.textContent = text + (c.targetChanged ? t('historyTargetChanged') : '');
+  } else {
+    refs.banner.textContent = t('bannerConfirmed', {rank});
+  }
   refs.banner.hidden = false;
 }
 
@@ -2579,6 +2766,8 @@ async function loadRemoteInput(){
     renderRows();
     clearResults();
     if (state.ctx.errors.length) showFormError(state.ctx.errors);
+    // 700 渲染完立刻查 701 恢复上次确认方案；不 await，与「开始计算」互不阻塞
+    if (state.platform) loadHistory();
   } catch (err) {
     // 回传参数是齐的，只是输入没取到：不要退回本地计算，给一个重试入口
     state.platform = false;

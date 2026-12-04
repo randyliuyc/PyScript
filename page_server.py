@@ -164,6 +164,11 @@ def pre_save_status(settings, name):
     return True, ''
 
 
+def history_status(settings, name):
+    """上次确认方案查询（模型 701，ADR-0005）能否使用；缺 history 节时页面跳过恢复。"""
+    return dataset_status(settings, name, ('history', 'input'), '上次确认方案查询')
+
+
 def pre_status(settings, name):
     """配棉要求页签能否使用：取数与保存都可用才可用。"""
     ok, reason = pre_input_status(settings, name)
@@ -225,7 +230,7 @@ def server_address(settings):
 
 
 def page_config(settings, name):
-    """注入页面的配置：确认按钮与配棉要求页签是否可用。
+    """注入页面的配置：确认按钮、配棉要求页签与 701 恢复是否可用。
 
     除中文原因外再给一个稳定代号，页面按自己的语言显示。
     """
@@ -238,6 +243,10 @@ def page_config(settings, name):
     pre_code = ''
     if not pre_ok:
         pre_code = 'no_base_url' if not base else 'no_pre_config'
+    history_ok, history_reason = history_status(settings, name)
+    history_code = ''
+    if not history_ok:
+        history_code = 'no_base_url' if not base else 'no_history_config'
     return {
         'confirmEnabled': available,
         'confirmReason': '' if available else reason,
@@ -245,6 +254,9 @@ def page_config(settings, name):
         'preEnabled': pre_ok,
         'preReason': '' if pre_ok else pre_reason,
         'preReasonCode': pre_code,
+        'historyEnabled': history_ok,
+        'historyReason': '' if history_ok else history_reason,
+        'historyReasonCode': history_code,
     }
 
 
@@ -480,6 +492,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_evaluate(name)
         if name and action == 'input':
             return self._handle_input(name)
+        if name and action == 'history':
+            return self._handle_history(name)
         if name and action == 'preinput':
             return self._handle_preinput(name)
         if name and action == 'presave':
@@ -580,6 +594,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._dataset_query(name, ('input',), '输入查询', 'input.query',
                                    empty_message='该任务单没有可计算的配色数据')
 
+    def _handle_history(self, name):
+        """查模型 701，原样返回上次保存的方案行（规格 5.4，ADR-0005）。
+
+        选行、行号映射与重算都在页面做；没有方案行时返回空行集，不算错误。
+        """
+        return self._dataset_query(name, ('history', 'input'), '上次确认方案查询',
+                                   'history.query', fail_prefix='读取上次确认方案失败',
+                                   empty_ok=True)
+
     def _handle_preinput(self, name):
         """查主单据 TMESMFGPLN10X#727，返回配棉要求的全部颜色行。
 
@@ -590,7 +613,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dataset_query(self, name, path, label, event, fail_prefix='查询任务单失败',
                        empty_ok=False, empty_message=None):
-        """linkDMDatasetResult 转发的公共流程（输入查询与配棉要求取数共用）。"""
+        """linkDMDatasetResult 转发的公共流程（输入查询、701 恢复与配棉要求取数共用）。"""
         origin = self.headers.get('Origin')
         if not origin_allowed(origin, self.headers.get('Host')):
             self.close_connection = True

@@ -181,11 +181,11 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 平台模式取到 700 输入后，页面立刻用同一组业务参数查模型 701，把上次确认的方案放回界面。
 
 - 请求 `POST /api/bt8/history`，体 `{loginID, MFGNUM, MFBLIN, YARNGRP}`；服务端转发 `linkDMDatasetResult`（`features.bt8.history.input`，dmNum 701），原样返回 `rows`。
-- 701 每行一个方案：`RESNUM`（方案序号）、`RESFLG`（1 = 已确认）、`X1/X2/X3`、`CUMVAR`、`CREUSR`、`CRETIM`，以及 8 个桶位行号 `COLLINA`–`COLLINH`（列名以 TotalLINK 最终实现为准，页面与服务只认顺序 A–H）。
-- 页面取 `RESFLG=1` 的行（多行时取 `RESNUM` 最大的一个），把 `COLLINA`–`COLLINH` 按桶位顺序映射到当前 700 的 `MFMLIN`。缺行号或行号在当前 700 里找不到的方案**不按名称兜底**，跳过并提示「上次确认方案的颜色行已变化，无法恢复」。
+- 701 每行一个方案：`RESNUM`（方案序号）、`RESFLG`（1 = 已确认；DataSet 序列化为布尔 `true/false`）、`X1/X2/X3`、`CUMVAR`、`CREUSR`、`CRETIM`，以及 8 个桶位行号 `MFMLINA`–`MFMLINH`（2026-12-04 BROSDEV 实测列名；同时返回的 `COLDESA`–`COLDESH` 是简称，恢复不用）。服务端原样转发，页面按 A–H 取这 8 列。
+- 页面取 `RESFLG=1` 的行（多行时取 `RESNUM` 最大的一个），把 `MFMLINA`–`MFMLINH` 按桶位顺序映射到当前 700 的 `MFMLIN`。缺行号或行号在当前 700 里找不到的方案**不按名称兜底**，跳过并提示「上次确认方案的颜色行已变化，无法恢复」。
 - 映射成功后把 `assign`（`bucket/color/colordes/colorsho/x`，`x` 按组取 `X1/1.00/X2/X3`）与 `X1/X2/X3` 交给 `POST /api/bt8/evaluate` 重算指标，得到与计算同形的方案对象。
 - 恢复的方案放在 `results` 第一位、`rank=1`，锁定并标为已确认：环锁定，状态条显示「上次已确认方案 NN · 计算人 · 时间」（时间取 `CRETIM`，`CREUSR` 为空时省略该段）；不显示「已于 HH:MM 提交」，本次会话没有提交动作。
-- 重算的 `cum_error_pct` 与 701 的 `CUMVAR` 相差超过 0.01 个百分点时，状态条追加「目标色比已变化，误差已按当前目标重算」。
+- `CUMVAR` 存的是确认当时的 `cum_error`（比例，绝对差之和，如 `0.0271`），不是 `cum_error_pct`；页面把它乘 100 换成百分点后与重算的 `cum_error_pct` 比，相差超过 0.01 个百分点时，状态条追加「目标色比已变化，误差已按当前目标重算」。
 - 701 查询失败、没有已确认行、配置缺 `history` 节：只给一行提示或不提示，不阻断计算，不设重试按钮。
 - 恢复发生在 700 输入渲染完成之后、用户点「开始计算」之前；之后点计算按 5.6 合并。
 - 需求 3 的「保存用户自定义设置」按钮不做：平台模式的恢复由 701 承担，本地调试模式仍在计算成功后写 localStorage。
@@ -492,7 +492,7 @@ python page_server.py --no-open
 2. **颜色名称含分隔符**会让 `colors[]` 解析错位，影响「优先色误差」。真实数据触发再议。
 3. **服务端模型尚未设计**：本规格只固定请求体形状与判定规则；服务端如何解析 `PLANJSON`、如何保留全部方案并对确认方案特殊处理，由 TotalLINK 侧决定。
 4. **Token 来源**：由 TotalLINK 打开页面时下发，页面与本地服务都不负责登录与续期。
-5. **701 列名未定**：`COLLINA`–`COLLINH` 是约定名，以 TotalLINK 最终实现为准；页面只按 A–H 顺序取 8 列，不依赖列名字符串。
+5. **701 列名**：已定为 `MFMLINA`–`MFMLINH`（2026-12-04 BROSDEV 实测，issue #9）；TotalLINK 侧再改列名时页面的 `mapHistoryLines` 要同步。
 6. **进程池**：`workers` 越大内存占用越高（每进程一份 numpy/scipy 与输入数据）；8 桶位、5 色量级的输入下 16 worker 是默认值，内存吃紧时在 `settings.json` 调小，`workers=1` 退回单进程。
 7. **锁定方案不校验 POSITION**：锁定方案可能与新的桶位约束冲突而仍被保留（5.6），操作员需自行核对排条是否可用。
 

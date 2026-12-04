@@ -50,6 +50,13 @@ FEATURE_CONF = {
         'dmCode': 'TMESMFGPLN10X727X',
         'dmNum': 700,
     },
+    'history': {
+        'input': {
+            'api': '/api/DataModel/linkDMDatasetResult',
+            'dmCode': 'TMESMFGPLN10X727X',
+            'dmNum': 701,
+        },
+    },
     'pre': {
         'input': {
             'api': '/api/DataModel/linkDMDatasetResult',
@@ -140,6 +147,59 @@ const positions = Object.fromEntries(state.rows.map(r => [r.MFMLIN, [...r.POSITI
 const highlighted = state.backfill ? [...state.backfill.keys()] : [];
 const fixed = api.fixedBucketCount();
 process.stdout.write(JSON.stringify({merged, positions, highlighted, fixed, renders}));
+"""
+
+
+# 抽出页面里 701 恢复的纯逻辑（规格 5.4）：选行、行号映射、X 校验、CUMVAR 差异阈值。
+# 行号列按 BROSDEV 实测：MFMLINA–MFMLINH；RESFLG 是 DataSet 序列化的布尔。
+HISTORY_LOGIC_JS = r"""
+const fs = require('fs');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+function extract(name){
+  const start = html.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('function not found: ' + name);
+  let depth = 0;
+  for (let i = html.indexOf('{', start); i < html.length; i++) {
+    if (html[i] === '{') depth++;
+    else if (html[i] === '}' && --depth === 0) return html.slice(start, i + 1);
+  }
+  throw new Error('unbalanced braces: ' + name);
+}
+const names = ['isHistoryConfirmed', 'pickConfirmedHistory', 'mapHistoryLines',
+               'historyX', 'historyTargetChanged', 'historyTimeText'];
+const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const api = new Function('num', names.map(extract).join('\n') +
+  '\nreturn {' + names.join(',') + '};')(num);
+const lines = (arr) => Object.fromEntries([...'ABCDEFGH'].map((b, i) => ['MFMLIN' + b, arr[i]]));
+const row = (resnum, flg, arr, extra) => Object.assign(
+  {RESNUM: resnum, RESFLG: flg, X1: 1.99, X2: 2.74, X3: 1.83, CUMVAR: 0.0271,
+   CREUSR: 'RANDY', CRETIM: '2026-11-27T19:56:25.66'}, lines(arr), extra || {});
+const L = [20, 150, 20, 112, 20, 99999, 112, 120];
+const data = [{MFMLIN: 20}, {MFMLIN: 112}, {MFMLIN: 120}, {MFMLIN: 150}, {MFMLIN: '99999'}];
+const pick = rows => { const r = api.pickConfirmedHistory(rows); return r ? r.RESNUM : null; };
+const out = {
+  pickBool: pick([row(1, false, L), row(2, true, L), row(3, false, L)]),
+  pickMax: pick([row(2, true, L), row(5, 1, L), row(4, '1', L), row(9, 0, L)]),
+  pickText: pick([row(3, 'true', L), row(1, 'True', L)]),
+  pickNone: pick([row(1, false, L), row(2, 0, L), row(3, null, L)]),
+  pickEmpty: pick(null),
+  mapOk: api.mapHistoryLines(row(1, true, L), data),
+  mapText: api.mapHistoryLines(row(1, true, L.map(String)), data),
+  mapNull: api.mapHistoryLines(row(1, true, [20, null, 20, 112, '', 99999, 112, 120]), data),
+  mapGone: api.mapHistoryLines(row(1, true, [20, 150, 20, 112, 20, 7, 112, 120]), data),
+  mapOld: api.mapHistoryLines({RESNUM: 1, RESFLG: true, X1: 2, X2: 2, X3: 2}, data),
+  xOk: api.historyX(row(1, true, L)),
+  xBad: [api.historyX(row(1, true, L, {X2: null})), api.historyX(row(1, true, L, {X3: 0})),
+         api.historyX(row(1, true, L, {X1: 'abc'}))],
+  same: api.historyTargetChanged(0.0271, 2.7132),
+  edge: api.historyTargetChanged(0.0271, 2.72),
+  over: api.historyTargetChanged(0.0271, 2.7232),
+  far: api.historyTargetChanged(0.0271, 15.9666),
+  noCumvar: [api.historyTargetChanged(null, 3), api.historyTargetChanged('', 3)],
+  time: api.historyTimeText('2026-11-27T19:56:25.66'),
+  timeOther: api.historyTimeText('27/11/2026'),
+};
+process.stdout.write(JSON.stringify(out));
 """
 
 
@@ -319,6 +379,13 @@ class PageServerTests(unittest.TestCase):
         if origin:
             headers['Origin'] = origin
         status, _, raw = self.request('/api/bt8/preinput', 'POST', body, headers, base=base)
+        return status, json.loads(raw.decode('utf-8'))
+
+    def post_history(self, body, base=None, origin=None):
+        headers = {'Content-Type': 'application/json'}
+        if origin:
+            headers['Origin'] = origin
+        status, _, raw = self.request('/api/bt8/history', 'POST', body, headers, base=base)
         return status, json.loads(raw.decode('utf-8'))
 
     def post_presave(self, body, base=None, origin=None):
@@ -1031,6 +1098,174 @@ class PageServerTests(unittest.TestCase):
         self.assertIn('未配置配棉要求取数接口', data.get('message', ''))
         self.assertEqual(UpstreamStub.received, [])
 
+    # ---------- 上次确认方案恢复：701（规格 5.4，ADR-0005） ----------
+
+    def history_reply(self):
+        """BROSDEV 实测的 701 行形状：RESFLG 布尔，行号列 MFMLINA–MFMLINH。"""
+        row = {'RESNUM': 1, 'RESFLG': True, 'X1': 1.99, 'X2': 2.74, 'X3': 1.83,
+               'CUMVAR': 0.0271, 'COLDESA': 'FWP 特白条', 'CREUSR': 'RANDY',
+               'CRETIM': '2026-11-27T19:56:25.66'}
+        row.update({'MFMLIN' + b: v for b, v in zip('ABCDEFGH',
+                                                     (20, 150, 20, 112, 20, 99999, 112, 120))})
+        return (200, {'isSuccess': 'true', 'dataType': 'DataSet',
+                      'data': {'Table': [row, dict(row, RESNUM=2, RESFLG=False)]},
+                      'message': 'Data Result from Data Model', 'action': ''})
+
+    def test_history_forwards_to_701_and_returns_rows(self):
+        original = UpstreamStub.dataset_reply
+        UpstreamStub.dataset_reply = self.history_reply()
+        try:
+            status, data = self.post_history(self.pre_request())
+        finally:
+            UpstreamStub.dataset_reply = original
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        # 原样返回 rows，选行与映射都在页面做
+        self.assertEqual([r['RESNUM'] for r in data['rows']], [1, 2])
+        self.assertEqual(data['rows'][0]['MFMLINF'], 99999)
+
+        self.assertEqual(len(UpstreamStub.received), 1)
+        sent = UpstreamStub.received[0]
+        self.assertEqual(sent['path'], '/api/DataModel/linkDMDatasetResult')
+        self.assertEqual(sent['event'], 'history.query')
+        body = json.loads(sent['body'])
+        self.assertEqual(body['loginID'], 'token-42')
+        self.assertEqual(body['par']['dmCode'], 'TMESMFGPLN10X727X')
+        self.assertEqual(body['par']['dmNum'], 701)
+        self.assertEqual(body['par']['Para'], ['SFAG260300002', '10', ''])
+
+    def test_history_allows_empty_rows(self):
+        """从没保存过方案：空行集，不算错误（页面不提示）。"""
+        original = UpstreamStub.dataset_reply
+        UpstreamStub.dataset_reply = (200, {'isSuccess': 'true', 'data': {'Table': []}})
+        try:
+            status, data = self.post_history(self.pre_request())
+        finally:
+            UpstreamStub.dataset_reply = original
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 1, data.get('message'))
+        self.assertEqual(data.get('rows'), [])
+
+    def test_history_upstream_failure_is_reported(self):
+        original = UpstreamStub.dataset_reply
+        UpstreamStub.dataset_reply = (502, b'<html>bad gateway</html>')
+        try:
+            status, data = self.post_history(self.pre_request())
+        finally:
+            UpstreamStub.dataset_reply = original
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertEqual(data.get('status'), 502)
+
+    def test_history_requires_login_and_params(self):
+        status, data = self.post_history(self.pre_request(loginID=''))
+        self.assertEqual(status, 400)
+        self.assertIn('登录凭据', data.get('message', ''))
+        status, data = self.post_history(self.pre_request(MFBLIN=''))
+        self.assertEqual(status, 400)
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_history_rejects_foreign_origin(self):
+        status, data = self.post_history(self.pre_request(), origin='http://evil.example')
+        self.assertEqual(status, 403)
+        self.assertEqual(UpstreamStub.received, [])
+
+    def test_history_disabled_without_history_section(self):
+        """缺 history 节：接口不可用，页面配置注入原因，页面整体跳过恢复。"""
+        settings = {'totallink': dict(self.settings(self.upstream_url)['totallink']),
+                    'features': {'bt8': {
+                        k: v for k, v in FEATURE_CONF.items() if k != 'history'}}}
+        _, base = self.start_server(settings)
+        status, data = self.post_history(self.pre_request(), base=base)
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get('isSuccess'), 0)
+        self.assertIn('未配置上次确认方案查询接口', data.get('message', ''))
+        self.assertEqual(UpstreamStub.received, [])
+        page = self.page(base=base)
+        self.assertIn('"historyEnabled": false', page)
+        self.assertIn('"historyReasonCode": "no_history_config"', page)
+        # 计算与确认不受影响
+        self.assertIn('"confirmEnabled": true', page)
+
+    def test_page_reports_history_available(self):
+        self.assertIn('"historyEnabled": true', self.page())
+
+    def history_logic(self):
+        out = subprocess.run(
+            [shutil.which('node'), '-e', HISTORY_LOGIC_JS, bt8_page.PAGE_FILE],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_history_picks_confirmed_row_with_max_resnum(self):
+        got = self.history_logic()
+        self.assertEqual(got['pickBool'], 2)
+        self.assertEqual(got['pickMax'], 5)       # 多行 RESFLG=1 取 RESNUM 最大
+        self.assertEqual(got['pickText'], 3)
+        self.assertIsNone(got['pickNone'])         # 没有已确认行：不恢复
+        self.assertIsNone(got['pickEmpty'])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_history_maps_lines_to_current_input(self):
+        got = self.history_logic()
+        # 按 A–H 顺序映射，取当前 700 的 MFMLIN 原值（99999 在 700 里是文本也能对上）
+        self.assertEqual(got['mapOk'], {'colors': [20, 150, 20, 112, 20, '99999', 112, 120],
+                                        'missing': []})
+        self.assertEqual(got['mapText'], got['mapOk'])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_history_skips_missing_or_unknown_lines(self):
+        got = self.history_logic()
+        self.assertEqual(got['mapNull']['missing'], ['B', 'E'])
+        self.assertEqual(got['mapGone']['missing'], ['F'])         # 行号 7 不在当前 700
+        self.assertEqual(got['mapOld']['missing'], list('ABCDEFGH'))  # 加列前的旧记录
+        self.assertEqual(got['xOk'], [1.99, 2.74, 1.83])
+        self.assertEqual(got['xBad'], [None, None, None])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_history_cumvar_threshold(self):
+        """CUMVAR 存 cum_error（比例），换成百分点与 cum_error_pct 比，差 > 0.01 才提示。"""
+        got = self.history_logic()
+        self.assertFalse(got['same'])
+        self.assertFalse(got['edge'])    # 正好差 0.01 个百分点不提示
+        self.assertTrue(got['over'])
+        self.assertTrue(got['far'])
+        self.assertEqual(got['noCumvar'], [False, False])
+        self.assertEqual(got['time'], '2026-11-27 19:56')
+        self.assertEqual(got['timeOther'], '27/11/2026')
+
+    def test_page_restores_history_after_input(self):
+        """700 渲染完才查 701，且不 await；计算期间到达的恢复等计算结束再放到第一位。"""
+        page = self.page()
+        load = page[page.index('async function loadRemoteInput'):page.index('function applyLanguage')]
+        self.assertLess(load.index('clearResults();'), load.index('loadHistory();'))
+        self.assertNotIn('await loadHistory', page)
+        hist = page[page.index('async function loadHistory'):page.index('function applyHistory')]
+        self.assertIn("'/api/bt8/history'", hist)
+        self.assertIn("'/api/bt8/evaluate'", hist)
+        self.assertIn('SERVER.historyEnabled', hist)
+        self.assertIn('if (!state.running) applyHistory();', hist)
+        run = page[page.index('async function run()'):page.index('function isPlanLocked')]
+        self.assertIn('if (state.history.pending) applyHistory();', run)
+        apply = page[page.index('function applyHistory'):page.index('function showError')]
+        self.assertIn('mergeResults([plan], state.results)', apply)
+        self.assertIn('restored: true', apply)
+        self.assertIn('_locked: true', apply)
+
+    def test_restored_confirm_wording(self):
+        """恢复的确认不显示「已于 HH:MM 提交」，状态条按 5.4 的措辞。"""
+        page = self.page()
+        control = page[page.index('function renderConfirmControl'):page.index('async function copyPlanJSON')]
+        self.assertLess(control.index('c.restored'), control.index('c.at.getHours()'))
+        self.assertIn("t('confirmRestored'", control)
+        banner = page[page.index('function renderBanner'):page.index('function bindConfirm')]
+        self.assertIn("t('bannerRestored'", banner)
+        self.assertIn("t('historyTargetChanged')", banner)
+        self.assertIn("bannerRestored: '上次已确认方案 {rank}'", page)
+        self.assertIn("historyRowsChanged: '上次确认方案的颜色行已变化，无法恢复'", page)
+        self.assertIn("historyTargetChanged: '；目标色比已变化，误差已按当前目标重算'", page)
+
     # ---------- 配棉要求：保存（presave） ----------
 
     def test_presave_builds_link_submit_body(self):
@@ -1289,6 +1524,11 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(pre['save']['dmCode'], 'TMESMFGPLN10X')
         self.assertEqual(pre['save']['dmNum'], 727)
         self.assertEqual(pre['save']['scriptType'], 4)
+        # 上次确认方案恢复（issue #9）：查模型 701
+        history = feature['history']['input']
+        self.assertEqual(history['api'], '/api/DataModel/linkDMDatasetResult')
+        self.assertEqual(history['dmCode'], 'TMESMFGPLN10X727X')
+        self.assertEqual(history['dmNum'], 701)
         # 生产/开发环境共用这套配置，切换环境只改 base_url（见 settings.json）
         self.assertIn(settings['totallink']['base_url'],
                       ('https://link.bros.cn', 'https://linkdev.bros.cn'))

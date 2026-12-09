@@ -203,6 +203,7 @@ h3{font:600 12px/1.4 var(--sans);margin:0;letter-spacing:.03em}
 .actions{margin-top:24px}
 .fixed-count{margin:0 0 8px;font-size:11.5px;color:var(--warn)}
 .fixed-count[hidden]{display:none}
+.fixed-count .ghost-btn{font-size:inherit;color:var(--indigo)}
 .primary{
   width:100%;padding:13px;border:1.5px solid var(--ink);border-radius:2px;
   background:var(--ink);color:var(--panel);font:600 13.5px/1 var(--sans);letter-spacing:.08em;
@@ -516,7 +517,7 @@ tbody tr:last-child td{border-bottom:none}
       </details>
 
       <div class="actions">
-        <p class="fixed-count" id="fixed-count" role="status" hidden></p>
+        <p class="fixed-count" id="fixed-count" hidden><span id="fixed-count-text" role="status"></span><span aria-hidden="true"> · </span><button class="ghost-btn" id="clear-positions" type="button" data-i18n="btnClearPos" data-i18n-title="clearPosTitle" title="清除所有颜色的固定桶位（POSITION）">清除位置</button></p>
         <button class="primary" id="run" type="submit" data-i18n="btnRun">开始计算</button>
         <div class="actions-sub">
           <button class="ghost-btn" id="sample" type="button" data-i18n="btnSample">载入示例</button>
@@ -676,6 +677,8 @@ const I18N = {
     lockConfirmedTitle: '已确认的方案强制锁定，不可取消',
     lockAria: '锁定方案 {rank}',
     fixedCount: '已固定 {n} 个桶位',
+    btnClearPos: '清除位置',
+    clearPosTitle: '清除所有颜色的固定桶位（POSITION）',
     footNote: '计算在本机完成。单色误差为相对误差 |实际比例 − 目标比例| ÷ 目标比例；累计相对误差为各颜色相对误差之和。优先色相对误差阈值 2%，普通颜色 5%。确认后由本机服务把全部方案提交 TotalLINK。',
     colColor: '颜色',
     colTarget: '目标 %',
@@ -862,6 +865,8 @@ const I18N = {
     lockConfirmedTitle: 'Phương án đã xác nhận luôn bị khóa, không thể bỏ khóa',
     lockAria: 'Khóa phương án {rank}',
     fixedCount: 'Đã cố định {n} vị trí',
+    btnClearPos: 'Xóa vị trí',
+    clearPosTitle: 'Xóa tất cả vị trí cố định (POSITION) của các màu',
     footNote: 'Tính toán thực hiện tại máy này. Sai số của từng màu là sai số tương đối |tỷ lệ thực tế − tỷ lệ mục tiêu| ÷ tỷ lệ mục tiêu; sai số tương đối tích lũy là tổng sai số tương đối của các màu. Ngưỡng sai số tương đối là 2% cho màu ưu tiên và 5% cho màu thường. Sau khi xác nhận, dịch vụ tại máy gửi toàn bộ phương án về TotalLINK.',
     colColor: 'Màu',
     colTarget: 'Mục tiêu %',
@@ -1119,6 +1124,8 @@ const refs = {
   searchMeta: document.getElementById('search-meta'),
   run: document.getElementById('run'),
   fixedCount: document.getElementById('fixed-count'),
+  fixedCountText: document.getElementById('fixed-count-text'),
+  clearPositions: document.getElementById('clear-positions'),
   sample: document.getElementById('sample'),
   reset: document.getElementById('reset'),
   formError: document.getElementById('form-error'),
@@ -1257,7 +1264,7 @@ function fixedBucketCount(){
 function updateFixedCount(){
   const n = fixedBucketCount();
   refs.fixedCount.hidden = n === 0;
-  refs.fixedCount.textContent = n ? t('fixedCount', {n}) : '';
+  refs.fixedCountText.textContent = n ? t('fixedCount', {n}) : '';
 }
 
 /* 点选方案后把它的 8 个桶位写回左侧 POSITION（重设，不追加），改动的行与 chip 高亮（需求 5）。
@@ -1503,6 +1510,18 @@ refs.reset.addEventListener('click', () => {
   renderRows();
   clearResults();
 });
+
+/* 一键清除所有色条的 POSITION（规格 5.5，issue #12）：
+   只改输入与回填高亮，不动结果、选中方案与锁定；不触发重算 */
+function clearAllPositions(){
+  state.rows.forEach(row => { row.POSITION = new Set(); });
+  state.backfill = null;
+  renderRows();
+  // 计算中「开始计算」处于禁用态，焦点退到第一行第一个 chip，避免落回 body
+  const target = refs.run.disabled ? refs.rows.querySelector('.chip') : refs.run;
+  if (target) target.focus();
+}
+refs.clearPositions.addEventListener('click', clearAllPositions);
 
 refs.form.addEventListener('submit', e => {
   e.preventDefault();

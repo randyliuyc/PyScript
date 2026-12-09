@@ -779,6 +779,9 @@ const I18N = {
     historyRowsChanged: '上次确认方案的颜色行已变化，无法恢复',
     historyFailed: '未能读取上次确认方案',
     runmetaRestored: '已恢复上次确认方案',
+    runmetaLockedRestored: '已恢复 {n} 个已锁定方案',
+    historyLockedRestored: '另外恢复 {n} 个已锁定方案',
+    historyLockedRowsChanged: '{n} 个已锁定方案的颜色行已变化，无法恢复',
     ringGhostTitle: '桶位 {bucket} · {group} 组',
     ringSwapAria: '桶位 {bucket}，点击与同组另一桶位对换',
     ringGroupAria: '{group} 组，牵伸 {value}，点击选中',
@@ -967,6 +970,9 @@ const I18N = {
     historyRowsChanged: 'Dòng màu của phương án đã xác nhận lần trước đã thay đổi, không thể khôi phục',
     historyFailed: 'Không đọc được phương án đã xác nhận lần trước',
     runmetaRestored: 'Đã khôi phục phương án đã xác nhận lần trước',
+    runmetaLockedRestored: 'Đã khôi phục {n} phương án đã khóa',
+    historyLockedRestored: 'khôi phục thêm {n} phương án đã khóa',
+    historyLockedRowsChanged: '{n} phương án đã khóa có dòng màu đã thay đổi, không thể khôi phục',
     ringGhostTitle: 'Vị trí {bucket} · nhóm {group}',
     ringSwapAria: 'Vị trí {bucket}, bấm để đổi với vị trí còn lại trong nhóm',
     ringGroupAria: 'Nhóm {group}, kéo duỗi {value}, bấm để chọn',
@@ -1417,9 +1423,17 @@ function readUrlContext(){
   return ctx;
 }
 
-function setRunmeta(key, vars){
-  state.runmeta = {key, vars};
-  refs.runmeta.textContent = t(key, vars);
+/* 状态行 = 主消息 + 可选的附加消息（恢复数量、失败的锁定行等），随语言重绘 */
+function renderRunmeta(){
+  const r = state.runmeta;
+  const parts = [t(r.key, r.vars)];
+  for (const s of r.suffixes || []) parts.push(msgText(s));
+  refs.runmeta.textContent = parts.join(LANG === 'vi' ? '; ' : '；');
+}
+
+function setRunmeta(key, vars, suffixes){
+  state.runmeta = {key, vars, suffixes: suffixes || []};
+  renderRunmeta();
 }
 
 function clearResults(){
@@ -1743,6 +1757,21 @@ function isHistoryConfirmed(v){
   return v === true || v === 1 || ['1', 'true'].includes(String(v ?? '').trim().toLowerCase());
 }
 
+/* LOCKFLG 与 RESFLG 同为 bit，DataSet 序列化规则相同 */
+function isHistoryLocked(v){
+  return isHistoryConfirmed(v);
+}
+
+/* 取 LOCKFLG=1 的行，按 RESNUM 升序；确认行本身不重复返回 */
+function pickLockedHistory(rows, confirmed){
+  const out = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !isHistoryLocked(row.LOCKFLG) || row === confirmed) continue;
+    out.push(row);
+  }
+  return out.sort((a, b) => num(a.RESNUM) - num(b.RESNUM));
+}
+
 /* 取 RESFLG=1 的行；多行时取 RESNUM 最大的一个，没有返回 null */
 function pickConfirmedHistory(rows){
   let best = null;
@@ -1792,12 +1821,35 @@ function historyTimeText(v){
 }
 
 /* 只有尚无结果、也没在计算时才在状态区给一行提示，不打断用户已经开始的计算 */
-function historyNotice(key){
+function historyNotice(key, vars, suffixes){
   if (state.running || state.results.length) return;
-  setRunmeta(key);
+  setRunmeta(key, vars, suffixes);
 }
 
-/* 平台模式首次取到 700 后调用一次：查 701 → 选行 → 映射 → evaluate 重算 → 放到第一位。
+/* 单条 701 历史行的映射与重算；失败返回原因，不抛异常 */
+async function evaluateHistoryRow(row, data){
+  const mapped = mapHistoryLines(row, data);
+  if (mapped.missing.length) return {error: 'rows_changed'};
+  const x = historyX(row);
+  if (!x) return {error: 'failed'};
+  try {
+    const ev = await fetch('/api/bt8/evaluate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({data, x, colors: mapped.colors})
+    });
+    const evBody = await ev.json();
+    if (evBody.isSuccess !== 1 || !evBody.plan) {
+      return {error: evBody.code === 'history_row_missing' ? 'rows_changed' : 'failed'};
+    }
+    return {plan: evBody.plan};
+  } catch (_) {
+    return {error: 'failed'};
+  }
+}
+
+/* 平台模式首次取到 700 后调用一次：查 701 → 选确认行与锁定行 → 逐条映射、重算 →
+   确认行放 rank 1，锁定行按 RESNUM 接后。单条失败只跳过该条，不阻断其余。
    失败只给一行提示，不阻断计算与确认，不设重试 */
 async function loadHistory(){
   if (state.history.started || !SERVER.historyEnabled) return;
@@ -1807,8 +1859,7 @@ async function loadHistory(){
   const stale = () => state.history.epoch !== epoch;
   const [mfgnum, mfblin, yarngrp] = state.ctx.inputParams;
   const data = buildPayload().payload.data;
-  let row;
-  let plan;
+  let rows;
   try {
     const res = await fetch('/api/bt8/history', {
       method: 'POST',
@@ -1817,63 +1868,102 @@ async function loadHistory(){
     });
     const body = await res.json();
     if (body.isSuccess !== 1) throw new Error(body.message || `HTTP ${res.status}`);
-    row = pickConfirmedHistory(body.rows);
-    if (!row) return;   // 从没确认过：不提示
-    const mapped = mapHistoryLines(row, data);
-    if (mapped.missing.length) {
-      if (!stale()) historyNotice('historyRowsChanged');
-      return;
-    }
-    const x = historyX(row);
-    if (!x) throw new Error('X1/X2/X3');
-    const ev = await fetch('/api/bt8/evaluate', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({data, x, colors: mapped.colors})
-    });
-    const evBody = await ev.json();
-    if (evBody.isSuccess !== 1 || !evBody.plan) {
-      if (evBody.code === 'history_row_missing') {
-        if (!stale()) historyNotice('historyRowsChanged');
-        return;
-      }
-      throw new Error(evBody.message || `HTTP ${ev.status}`);
-    }
-    plan = evBody.plan;
+    rows = Array.isArray(body.rows) ? body.rows : [];
   } catch (_) {
     if (!stale()) historyNotice('historyFailed');
     return;
   }
+  const confirmedRow = pickConfirmedHistory(rows);
+  const lockedRows = pickLockedHistory(rows, confirmedRow);
+  if (!confirmedRow && !lockedRows.length) return;   // 从没确认/锁定过：不提示
+
+  const targets = (confirmedRow ? [{row: confirmedRow, confirmed: true}] : [])
+    .concat(lockedRows.map(row => ({row, confirmed: false})));
+  const evaluated = await Promise.all(targets.map(async t => {
+    const ev = await evaluateHistoryRow(t.row, data);
+    return Object.assign({}, t, ev);
+  }));
   if (stale()) return;
+
+  const confirmedOk = evaluated.find(r => r.confirmed && r.plan) || null;
+  const confirmedFailed = evaluated.some(r => r.confirmed && r.error);
+  const lockedOk = evaluated.filter(r => !r.confirmed && r.plan);
+  const lockedFailed = evaluated.filter(r => !r.confirmed && r.error);
+
+  // 确认方案优先；锁定方案之间、以及与确认方案重复的丢弃（5.6 的去重键）
+  const plans = [];
+  const seen = new Set();
+  if (confirmedOk) {
+    plans.push(confirmedOk.plan);
+    seen.add(planKey(confirmedOk.plan));
+  }
+  for (const r of lockedOk) {
+    const key = planKey(r.plan);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    plans.push(r.plan);
+  }
+  const lockedRestored = plans.length - (confirmedOk ? 1 : 0);
+
+  if (!plans.length) {
+    // 一条都没恢复：确认行失败优先提示，锁定行失败作为附加消息
+    if (confirmedFailed) {
+      const suffixes = lockedFailed.length
+        ? [{key: 'historyLockedRowsChanged', vars: {n: lockedFailed.length}}] : [];
+      if (!stale()) historyNotice('historyRowsChanged', undefined, suffixes);
+    } else if (lockedFailed.length) {
+      if (!stale()) historyNotice('historyLockedRowsChanged', {n: lockedFailed.length});
+    }
+    return;
+  }
+
   state.history.pending = {
-    plan,
+    plans,
     data,
-    user: String(row.CREUSR ?? '').trim(),
-    time: historyTimeText(row.CRETIM),
-    targetChanged: historyTargetChanged(row.CUMVAR, plan.cum_error_pct)
+    confirmed: confirmedOk ? {
+      user: String(confirmedOk.row.CREUSR ?? '').trim(),
+      time: historyTimeText(confirmedOk.row.CRETIM),
+      targetChanged: historyTargetChanged(confirmedOk.row.CUMVAR, confirmedOk.plan.cum_error_pct)
+    } : null,
+    lockedRestored,
+    confirmedFailed,
+    lockedFailed: lockedFailed.length
   };
   if (!state.running) applyHistory();
 }
 
-/* 把恢复的方案放到 results 第一位：锁定并标为已确认（环锁定）。
+/* 把恢复的方案放到 results 最前：全部锁定；确认行标为已确认（环锁定）。
    本次会话已经确认过别的方案时以本次为准，不再恢复 */
 function applyHistory(){
   const p = state.history.pending;
   state.history.pending = null;
   if (!p || state.confirm) return;
-  const plan = Object.assign(p.plan, {_locked: true});
+  const plans = p.plans.map(plan => Object.assign(plan, {_locked: true}));
   const current = state.results[state.selected] || null;
-  state.results = mergeResults([plan], state.results);
+  state.results = mergeResults(plans, state.results);
   if (!state.sent) state.sent = p.data;
-  state.confirm = {rank: 1, restored: true, user: p.user, time: p.time, targetChanged: p.targetChanged};
+  state.confirm = p.confirmed
+    ? {rank: 1, restored: true, user: p.confirmed.user, time: p.confirmed.time,
+       targetChanged: p.confirmed.targetChanged}
+    : null;
   state.confirmError = null;
   const keep = current ? state.results.indexOf(current) : -1;
   state.selected = keep >= 0 ? keep : 0;
   state.picked = null;
+
+  const suffixes = [];
+  if (p.confirmed && p.lockedRestored > 0) {
+    suffixes.push({key: 'historyLockedRestored', vars: {n: p.lockedRestored}});
+  }
+  if (p.confirmedFailed) suffixes.push({key: 'historyRowsChanged'});
+  if (p.lockedFailed > 0) {
+    suffixes.push({key: 'historyLockedRowsChanged', vars: {n: p.lockedFailed}});
+  }
   if (state.runmeta.key === 'runmeta') {
-    setRunmeta('runmeta', {...state.runmeta.vars, n: state.results.length});
+    setRunmeta('runmeta', {...state.runmeta.vars, n: state.results.length}, suffixes);
   } else if (refs.error.hidden) {
-    setRunmeta('runmetaRestored');
+    if (p.confirmed) setRunmeta('runmetaRestored', undefined, suffixes);
+    else setRunmeta('runmetaLockedRestored', {n: p.lockedRestored}, suffixes);
   }
   // 计算失败的错误面板还开着时不抢走它；方案已在 results 里，下次计算照常合并
   if (refs.error.hidden) {
@@ -2050,10 +2140,12 @@ function confirmBlocker(){
   return null;
 }
 
-/* 发给本地服务的方案对象：bt8.linkrun 原始字段，只额外补 rank（规格 7.2） */
-function wireResult(r, i){
+/* 发给本地服务的方案对象：bt8.linkrun 原始字段，只额外补 rank 与 locked（规格 7.2） */
+function wireResult(r, i, confirmedRank){
   return {
     rank: i + 1,
+    // 本次确认的方案强制锁定；不要复用 isPlanLocked()，否则「改为确认」时旧确认方案会被写成锁定
+    locked: !!(r._locked || i + 1 === confirmedRank),
     X1: r.X1, X2: r.X2, X3: r.X3,
     cum_error: r.cum_error,
     cum_error_pct: r.cum_error_pct,
@@ -2078,7 +2170,7 @@ function confirmBody(rank){
     payload: {
       isSuccess: 1,
       confirmedRank: rank,
-      results: state.results.map(wireResult)
+      results: state.results.map((r, i) => wireResult(r, i, rank))
     }
   };
 }
@@ -2806,7 +2898,7 @@ function applyLanguage(lang){
   refs.ghostRing.innerHTML = ringSVG(null, true);
   renderRows();
   refs.run.textContent = t(state.running ? 'btnRunning' : 'btnRun');
-  refs.runmeta.textContent = t(state.runmeta.key, state.runmeta.vars);
+  renderRunmeta();
   if (state.results.length) {
     renderDetail();
     renderList();
@@ -2828,7 +2920,7 @@ refs.langSwitch.addEventListener('click', e => {
 (function init(){
   applyStaticI18n();
   refs.ghostRing.innerHTML = ringSVG(null, true);
-  refs.runmeta.textContent = t(state.runmeta.key, state.runmeta.vars);
+  renderRunmeta();
   renderPreTab();
   renderPreRows();
 

@@ -39,3 +39,7 @@ _Avoid_: 输入接口
 **方案回传（模型 801）**：
 attach 模型 TMESMFGPLN10X727X#801，bt8 页面确认方案后经 linkDMGridRowSubmit（scriptType=4）把全部方案 JSON 写入 rowData.PLANJSON，由服务端解析落库 MFGMATBTS。
 _Avoid_: 提交接口
+
+**锁定（LOCKFLG）**：
+操作员勾选保留的方案；重算时优先保留，确认时随方案快照落到 TotalLINK，下次打开页面从 701 恢复。已确认方案强制锁定。
+_Avoid_: 钉住、收藏、固定方案

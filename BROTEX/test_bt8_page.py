@@ -165,8 +165,9 @@ function extract(name){
   }
   throw new Error('unbalanced braces: ' + name);
 }
-const names = ['isHistoryConfirmed', 'pickConfirmedHistory', 'mapHistoryLines',
-               'historyX', 'historyTargetChanged', 'historyTimeText'];
+const names = ['isHistoryConfirmed', 'isHistoryLocked', 'pickConfirmedHistory',
+               'pickLockedHistory', 'mapHistoryLines',
+               'historyX', 'historyTargetChanged', 'historyTimeText', 'wireResult'];
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const api = new Function('num', names.map(extract).join('\n') +
   '\nreturn {' + names.join(',') + '};')(num);
@@ -177,12 +178,26 @@ const row = (resnum, flg, arr, extra) => Object.assign(
 const L = [20, 150, 20, 112, 20, 99999, 112, 120];
 const data = [{MFMLIN: 20}, {MFMLIN: 112}, {MFMLIN: 120}, {MFMLIN: 150}, {MFMLIN: '99999'}];
 const pick = rows => { const r = api.pickConfirmedHistory(rows); return r ? r.RESNUM : null; };
+const lockPick = (rows, confirmed) => api.pickLockedHistory(rows, confirmed).map(r => r.RESNUM);
+const confirmedLocked = row(2, true, L, {LOCKFLG: true});
+const wirePlan = {X1: 2, X2: 2, X3: 2, assign: [], colors: []};
+const wireAt = (i, rank, locked) => api.wireResult(Object.assign({}, wirePlan, {_locked: locked}), i, rank);
 const out = {
   pickBool: pick([row(1, false, L), row(2, true, L), row(3, false, L)]),
   pickMax: pick([row(2, true, L), row(5, 1, L), row(4, '1', L), row(9, 0, L)]),
   pickText: pick([row(3, 'true', L), row(1, 'True', L)]),
   pickNone: pick([row(1, false, L), row(2, 0, L), row(3, null, L)]),
   pickEmpty: pick(null),
+  // 锁定行按 RESNUM 升序；确认行本身不重复返回；NULL/0/false 视为未锁定
+  lockPick: lockPick([row(6, false, L, {LOCKFLG: true}), row(4, false, L, {LOCKFLG: 1}),
+                      row(3, false, L, {LOCKFLG: 'true'}), row(5, false, L, {LOCKFLG: null}),
+                      confirmedLocked], confirmedLocked),
+  lockPickNoConfirmed: lockPick([row(6, false, L, {LOCKFLG: true}), confirmedLocked], null),
+  lockPickNone: lockPick([row(1, false, L, {LOCKFLG: false}), row(2, false, L, {LOCKFLG: 0}),
+                          row(3, false, L)], null),
+  // 确认的 rank 强制 locked，手动锁定也保留
+  wireLocked: [wireAt(0, 1, false).locked, wireAt(1, 1, false).locked, wireAt(2, 1, true).locked],
+  wireRank: wireAt(2, 1, false).rank,
   mapOk: api.mapHistoryLines(row(1, true, L), data),
   mapText: api.mapHistoryLines(row(1, true, L.map(String)), data),
   mapNull: api.mapHistoryLines(row(1, true, [20, null, 20, 112, '', 99999, 112, 120]), data),
@@ -1228,6 +1243,21 @@ class PageServerTests(unittest.TestCase):
         self.assertIsNone(got['pickEmpty'])
 
     @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_history_picks_locked_rows_in_resnum_order(self):
+        """LOCKFLG=1 的行按 RESNUM 升序恢复；确认行不重复；NULL/0/false 视为未锁定。"""
+        got = self.history_logic()
+        self.assertEqual(got['lockPick'], [3, 4, 6])
+        self.assertEqual(got['lockPickNoConfirmed'], [2, 6])
+        self.assertEqual(got['lockPickNone'], [])
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
+    def test_confirm_payload_marks_confirmed_rank_locked(self):
+        """回传时本次确认的 rank 强制 locked=true；手动锁定保留；rank 从 1 起。"""
+        got = self.history_logic()
+        self.assertEqual(got['wireLocked'], [True, False, True])
+        self.assertEqual(got['wireRank'], 3)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
     def test_history_maps_lines_to_current_input(self):
         got = self.history_logic()
         # 按 A–H 顺序映射，取当前 700 的 MFMLIN 原值（99999 在 700 里是文本也能对上）
@@ -1262,17 +1292,22 @@ class PageServerTests(unittest.TestCase):
         load = page[page.index('async function loadRemoteInput'):page.index('function applyLanguage')]
         self.assertLess(load.index('clearResults();'), load.index('loadHistory();'))
         self.assertNotIn('await loadHistory', page)
-        hist = page[page.index('async function loadHistory'):page.index('function applyHistory')]
+        hist = page[page.index('async function evaluateHistoryRow'):page.index('function applyHistory')]
         self.assertIn("'/api/bt8/history'", hist)
         self.assertIn("'/api/bt8/evaluate'", hist)
         self.assertIn('SERVER.historyEnabled', hist)
+        self.assertIn('pickLockedHistory(rows, confirmedRow)', hist)
+        self.assertIn('evaluateHistoryRow(t.row, data)', hist)
         self.assertIn('if (!state.running) applyHistory();', hist)
         run = page[page.index('async function run()'):page.index('function isPlanLocked')]
         self.assertIn('if (state.history.pending) applyHistory();', run)
         apply = page[page.index('function applyHistory'):page.index('function showError')]
-        self.assertIn('mergeResults([plan], state.results)', apply)
+        self.assertIn('mergeResults(plans, state.results)', apply)
         self.assertIn('restored: true', apply)
         self.assertIn('_locked: true', apply)
+        # 没有确认行时只恢复锁定行，不设置确认状态
+        self.assertIn("setRunmeta('runmetaLockedRestored'", apply)
+        self.assertIn('historyLockedRowsChanged', apply)
 
     def test_restored_confirm_wording(self):
         """恢复的确认不显示「已于 HH:MM 提交」，状态条按 5.4 的措辞。"""

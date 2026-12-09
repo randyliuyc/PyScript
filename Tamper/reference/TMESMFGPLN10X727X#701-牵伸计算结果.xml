@@ -14,6 +14,7 @@ DECLARE @YARNGRP VARCHAR(30) = '{2}';
 
 SELECT [RESNUM]
       ,[RESFLG]
+      ,[LOCKFLG]
       ,[STRX1] X1
       ,[STRX2] X2
       ,[STRX3] X3
@@ -26,6 +27,14 @@ SELECT [RESNUM]
       ,[COLSHOF] [COLDESF]
       ,[COLSHOG] [COLDESG]
       ,[COLSHOH] [COLDESH]
+      , MFMLINA
+      , MFMLINB
+      , MFMLINC
+      , MFMLIND
+      , MFMLINE
+      , MFMLINF
+      , MFMLING
+      , MFMLINH
       ,[CREUSR]
       ,[CRETIM]
       ,CASE WHEN [RESFLG]=1 THEN 'H03' END LINKAPPRROW
@@ -100,7 +109,7 @@ WHERE MFGNUM = @MFGNUM
   <H5GridDetail />
   <ImageFile>#LINKRES#97</ImageFile>
   <ListPrint />
-  <MD5HASH>fd72525bebf760ec82d1d4d14ee42b22</MD5HASH>
+  <MD5HASH>e6fbe9d0485e6ba956b94ed6e49bb18e</MD5HASH>
   <ModelSetting />
   <ShowInMenu>false</ShowInMenu>
   <SysModelFlag>false</SysModelFlag>
@@ -491,4 +500,14 @@ WHERE MFGNUM = @MFGNUM
       <FORMULA />
     </DMCubeSetting>
   </CubeSetting>
+  <DMUsage>
+    <DMUsage>
+      <DMCODE>TMESMFGPLN10X727X</DMCODE>
+      <DMNUM>701</DMNUM>
+      <SCRIPT>0</SCRIPT>
+      <DMUSAGE>牵伸计算结果检查
+
+params: ["任务单号MFGNUM","进度行号MFBLIN","纱线分组YARNGRP"]</DMUSAGE>
+    </DMUsage>
+  </DMUsage>
 </SysDataModelXML>

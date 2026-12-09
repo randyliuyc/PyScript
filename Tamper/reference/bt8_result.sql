@@ -19,6 +19,7 @@ DECLARE @JSON1 VARCHAR(MAX) = '{
       "cum_error": "0.000331",
       "total_feed_speed_D": 6.073759,
       "stage_label": "1.1-2.5/3.5",
+      "locked": false,
       "assign": [
         {
           "bucket": "A",
@@ -128,6 +129,7 @@ DECLARE @JSON1 VARCHAR(MAX) = '{
       "cum_error": "0.000370",
       "total_feed_speed_D": 5.991162,
       "stage_label": "1.1-2.5/3.5",
+      "locked": false,
       "assign": [
         {
           "bucket": "A",
@@ -237,6 +239,7 @@ DECLARE @JSON1 VARCHAR(MAX) = '{
       "cum_error": "0.000387",
       "total_feed_speed_D": 5.991304,
       "stage_label": "1.1-2.5/3.5",
+      "locked": false,
       "assign": [
         {
           "bucket": "A",
@@ -346,6 +349,7 @@ DECLARE @JSON1 VARCHAR(MAX) = '{
       "cum_error": "0.000878",
       "total_feed_speed_D": 6.096219,
       "stage_label": "1.1-2.5/3.5",
+      "locked": false,
       "assign": [
         {
           "bucket": "A",
@@ -455,6 +459,7 @@ DECLARE @JSON1 VARCHAR(MAX) = '{
       "cum_error": "0.001691",
       "total_feed_speed_D": 6.703599,
       "stage_label": "1.1-2.5/3.5",
+      "locked": false,
       "assign": [
         {
           "bucket": "A",
@@ -579,6 +584,8 @@ AS (
     , JSON_VALUE(results.value, '$.cum_error') AS cum_error
     , JSON_VALUE(results.value, '$.total_feed_speed_D') AS total_feed_speed_D
     , JSON_VALUE(results.value, '$.stage_label') AS stage_label
+    , CASE WHEN LOWER(JSON_VALUE(results.value, '$.locked')) IN ('true', '1')
+        THEN 1 ELSE 0 END AS LOCKFLG
     , JSON_VALUE(assign.value, '$.bucket') AS bucket
     , JSON_VALUE(assign.value, '$.color') AS color
     , JSON_VALUE(assign.value, '$.colordes') AS colordes
@@ -596,6 +603,7 @@ AS (
 --   , [YARNGRP]
 --   , [RESNUM]
 --   , [RESFLG]
+--   , [LOCKFLG]
 --   , [STGLBL]
 --   , [STRX]
 --   , [CUMVAR]
@@ -648,6 +656,7 @@ SELECT MFGNUM
   , YARNGRP
   , RESNUM
   , 0 RESFLG
+  , MAX(LOCKFLG) AS LOCKFLG
   , MAX(stage_label) AS STGLBL
   , MAX(CONCAT_WS('/', CAST(X1 AS decimal(18, 2)), CAST(X2 AS decimal(18, 2)), CAST(X3 AS decimal(18, 2)), CAST(X4 AS decimal(18, 2)))) AS STRX
   , MAX(cum_error) AS CUMVAR

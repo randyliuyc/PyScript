@@ -802,6 +802,22 @@ class PageServerTests(unittest.TestCase):
         self.assertIn("fixedCount: '已固定 {n} 个桶位'", page)
         self.assertIn("fixedCount: 'Đã cố định {n} vị trí'", page)
 
+    def test_clear_positions_button_clears_all_positions(self):
+        """规格 5.5、issue #12：状态行内的「清除位置」一键清空所有 POSITION。"""
+        page = self.page()
+        line = page[page.index('id="fixed-count"'):page.index('id="run"')]
+        self.assertIn('id="clear-positions"', line)
+        self.assertIn('data-i18n="btnClearPos"', line)
+        clear = page[page.index('function clearAllPositions'):page.index("refs.clearPositions.addEventListener")]
+        self.assertIn('row.POSITION = new Set();', clear)
+        self.assertIn('state.backfill = null;', clear)
+        self.assertIn('renderRows();', clear)
+        # 清除只改输入与回填高亮，不动结果、选中方案与锁定
+        self.assertNotIn('state.results', clear)
+        self.assertNotIn('_locked', clear)
+        self.assertIn("btnClearPos: '清除位置'", page)
+        self.assertIn("btnClearPos: 'Xóa vị trí'", page)
+
     def test_clear_results_drops_confirmation_and_locks(self):
         """配棉要求保存后经 clearResults 清空方案、锁定、确认状态与状态条（5.3）。"""
         page = self.page()

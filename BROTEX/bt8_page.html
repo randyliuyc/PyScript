@@ -346,7 +346,7 @@ tbody tr:last-child td{border-bottom:none}
 .list-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:9px}
 .list-head .count{font-size:11.5px;color:var(--ink-soft);font-variant-numeric:tabular-nums}
 .table-scroll{max-height:340px;max-width:100%;overflow:auto;border-bottom:1px solid var(--rule)}
-.plan-table{width:100%;min-width:714px}
+.plan-table{width:100%;min-width:810px}
 .plan-table thead th{position:sticky;top:0;background:var(--paper);z-index:1}
 .plan-table tbody tr{cursor:pointer}
 .plan-table tbody tr:hover{background:rgba(31,69,104,.06)}
@@ -578,11 +578,12 @@ tbody tr:last-child td{border-bottom:none}
           <table class="plan-table">
             <colgroup>
               <col style="width:50px"><col style="width:34px"><col style="width:56px"><col style="width:56px"><col style="width:56px">
-              <col style="width:88px"><col>
+              <col style="width:96px"><col style="width:88px"><col>
             </colgroup>
             <thead>
               <tr>
                 <th>#</th><th class="lock" data-i18n="colLock">锁</th><th>X1</th><th>X2</th><th>X3</th>
+                <th data-i18n="totalD">总牵伸 D</th>
                 <th data-i18n="colTotalErr">累计相对误差</th><th class="arrange-h" data-i18n="colArrange">排布</th>
               </tr>
             </thead>
@@ -788,7 +789,7 @@ const I18N = {
     ringSegTitle: '{bucket} · {name} · 牵伸 {x} · 速度 {speed}%',
     ringBucketCount: '8 个桶位',
     ringSameSpeed: '4 组同速',
-    ringTotalD: '总牵伸 D',
+    totalD: '总牵伸 D',
     ringAriaGhost: '8 个桶位的分组示意',
     ringAriaPlan: '8 个桶位的颜色排布',
     inputNoRows: '该任务单没有可计算的配色数据',
@@ -979,7 +980,7 @@ const I18N = {
     ringSegTitle: '{bucket} · {name} · Kéo duỗi {x} · Tốc độ {speed}%',
     ringBucketCount: '8 vị trí',
     ringSameSpeed: '4 nhóm cùng tốc độ',
-    ringTotalD: 'Tổng kéo duỗi D',
+    totalD: 'Tổng kéo duỗi D',
     ringAriaGhost: 'Sơ đồ nhóm của 8 vị trí',
     ringAriaPlan: 'Cách bố trí màu trên 8 vị trí',
     inputNoRows: 'Lệnh sản xuất này không có dữ liệu phối màu để tính',
@@ -2498,7 +2499,7 @@ function ringSVG(result, ghost){
   const center = ghost
     ? `<text x="200" y="176" text-anchor="middle" class="ring-cap">${esc(t('ringBucketCount'))}</text>
        <text x="200" y="204" text-anchor="middle" class="ring-ghost-title">${esc(t('ringSameSpeed'))}</text>`
-    : `<text x="200" y="176" text-anchor="middle" class="ring-cap">${esc(t('ringTotalD'))}</text>
+    : `<text x="200" y="176" text-anchor="middle" class="ring-cap">${esc(t('totalD'))}</text>
        <text x="200" y="206" text-anchor="middle" class="ring-d">${fmtD(result.total_feed_speed_D)}</text>`;
 
   return `<svg viewBox="0 0 400 400" role="img" aria-label="${esc(ghost ? t('ringAriaGhost') : t('ringAriaPlan'))}" id="ring-svg">
@@ -2558,6 +2559,7 @@ function renderList(){
       <td class="num">${fmt2(r.X1)}</td>
       <td class="num">${fmt2(r.X2)}</td>
       <td class="num">${fmt2(r.X3)}</td>
+      <td class="num">${fmtD(r.total_feed_speed_D)}</td>
       <td class="num">${totalErr}</td>
       <td class="arrange">${arrange.html}</td>
     </tr>`;

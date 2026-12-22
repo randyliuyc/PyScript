@@ -497,7 +497,7 @@ class PageServerTests(unittest.TestCase):
         self.assertIn('text-overflow:ellipsis', css)
 
     def test_plan_head_shows_three_drafts(self):
-        """方案详情头部固定显示 X1/X2/X3 三个牵伸，总牵伸 D 仍只在环中心。"""
+        """方案详情头部固定显示 X1/X2/X3，详情里的总牵伸 D 在环中心显示。"""
         page = self.page()
         start = page.index('function renderDetail')
         detail = page[start:page.index('/* ---------- 方案确认', start)]
@@ -775,12 +775,16 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(got['fixed'], 8)
         self.assertEqual(got['renders'], 1)
 
-    def test_plan_table_has_lock_column(self):
+    def test_plan_table_has_lock_and_total_draft_columns(self):
         page = self.page()
         head = page[page.index('<table class="plan-table">'):page.index('<tbody id="plan-rows">')]
         self.assertIn('data-i18n="colLock"', head)
-        self.assertEqual(head.count('<col'), 8)   # colgroup + 7 列
+        self.assertEqual(head.count('<col'), 9)   # colgroup + 8 列
+        self.assertEqual(re.findall(r'<th\b[^>]*>(.*?)</th>', head)[4:7],
+                         ['X3', '总牵伸 D', '累计相对误差'])
         row = page[page.index('function renderList'):page.index('function selectPlan')]
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', row)[2:5],
+                         ['${fmt2(r.X3)}', '${fmtD(r.total_feed_speed_D)}', '${totalErr}'])
         self.assertIn('data-lock="${i}"', row)
         # 已确认的方案强制勾选且不可取消
         self.assertIn("${confirmed ? ' disabled' : ''}", row)

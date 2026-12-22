@@ -796,15 +796,11 @@ def linkrun(json_str):
     # 排序：误差越小越好，total_feed_speed_D 越大越好
     refined = refine_vectorized(sorted(deduped_seeds, key=lambda x: (x['dev'], -x['D'])), targets, json_data, bounds)
 
-    # Stage 3: 多样性感知的 Top-N 选择
-    # 按误差排序，但跳过 (X区域, 分配方案) 完全相同的冗余解
-    top_results = select_diverse_top(refined, TOP_N)
-    
-    final_results = []
+    feasible = []
     constraint_rejected = 0
     error_rejected = 0
     closest_error = None   # (相对误差, 名称, 目标%, 实际%)，取超标最少的一条说明原因
-    for s in top_results:
+    for s in refined:
         # 组内顺序：按桶位约束选择满足约束的排列（组内两格速度相同，交换不影响比例）
         ordered_assign = order_in_groups(s['assign'], bucket_constraints)
         if ordered_assign is None:
@@ -836,9 +832,9 @@ def linkrun(json_str):
                     )
             continue
         plan.pop('_pcts')
-        final_results.append(plan)
+        feasible.append(dict(s, plan=plan))
 
-    if not final_results:
+    if not feasible:
         elapsed = time.time() - start_time
         if error_rejected and closest_error:
             err, name, target_pct, actual_pct = closest_error
@@ -866,6 +862,8 @@ def linkrun(json_str):
                 params={'rejected': int(constraint_rejected)})
         return _error_result('未找到有效方案', elapsed, code='no_valid_plan')
 
+    # 跨组去重只比较已通过桶位和普通色误差校验的方案，避免淘汰同分布的可行方案。
+    final_results = [s['plan'] for s in select_diverse_top(feasible, TOP_N)]
     # 优先色达标的方案排在前面，其次按累计相对误差排序
     final_results.sort(key=lambda r: (not r['priority_ok'], r['cum_rel_error']))
 

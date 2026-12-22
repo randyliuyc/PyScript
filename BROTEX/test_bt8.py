@@ -224,6 +224,27 @@ class Bt8RegressionTests(unittest.TestCase):
                 _, _, err = parse_color_line(line)
                 self.assertLessEqual(err, bt8.NORMAL_REL_THRESHOLD * 100 + 0.01, line)
 
+    def test_group_dedup_keeps_feasible_47_percent_layouts(self):
+        """跨组去重不能用桶位不符的候选替换合格方案。"""
+        ratios = (47, 15.49, 5.60, 31.91)
+        data = [
+            {"MFMLIN": i, "MFMDES": f"颜色{i}", "MATRATCALC": ratio}
+            for i, ratio in enumerate(ratios, start=1)
+        ]
+        data[0]["MFMDES"] = "BC02W33"
+        for position in ("ACGH", "CEGH"):
+            with self.subTest(position=position):
+                data[0]["POSITION"] = position
+                result = run({"data": data, "seed": 0, "maxtime": 10})
+                self.assertEqual(result["isSuccess"], 1, result.get("message"))
+                self.assertTrue(result["results"])
+                for plan in result["results"]:
+                    actual = "".join(
+                        entry["bucket"] for entry in plan["assign"] if entry["color"] == 1
+                    )
+                    self.assertEqual(actual, position)
+                    self.assertFalse(plan["warnings"])
+
     def test_many_colors_corner_solution(self):
         """8 色等分：解在搜索框角落；累计误差会超过单色容差，但单色都应达标。"""
         data = [

@@ -1,5 +1,5 @@
 .DS_Store
-mcp-server/server.log
+/venv/
 __pycache__/
 *.pyc
 

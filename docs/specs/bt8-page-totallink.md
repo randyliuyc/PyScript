@@ -1,14 +1,11 @@
 # BT8 页面：参数传入与方案确认回传
 
-- 状态：已确认，待实现
-- 范围：`page_server.py`、`BROTEX/bt8_page.py`、`BROTEX/bt8_page.html`、`BROTEX/test_bt8_page.py`、`BROTEX/bt8.py`（仅并行化改造，见 5.2）、环境级 `settings.json`
-- 不在范围：TotalLINK 服务端模型的业务处理逻辑（本轮的 701/801 `LOCKFLG` 列读写除外）
+- BT8 页面与方案确认流程已实现。暂缓事项见第 13 节。
+- 本规格涵盖 BT8 页面、计算服务、环境配置及其与 TotalLINK 模型的接口和落库契约。
 - 701 恢复契约见 `docs/adr/0005-bt8-history-restore-from-701.md`；锁定持久化见 `docs/adr/0006-lock-state-snapshot-in-mfgmatbts.md`
 - 2026-12-03 增强：5.4 上次确认方案恢复、5.5 落位回填、5.6 方案锁定与增量结果、6 显示调整、5.2 并行搜索。需求 10（实际色比回写目标）与需求 11（精梳 J）暂缓，见第 13 节
 - 2026-12-09 增强：5.5 新增「清除位置」行内链接，一键清空所有 `POSITION`（issue #12）
 - 2026-12-09 增强：5.4/5.6 锁定状态随确认快照写入 `MFGMATBTS.LOCKFLG`，打开页面时与已确认方案一起恢复（ADR-0006）；TotalLINK 701/801 同步改动
-
-页面从"本地手工计算工具"改为"由 TotalLINK 打开、计算方案、确认后回传"的操作页。以下每条都是已确认的决定，实现时不要重新发挥。
 
 ---
 
@@ -16,7 +13,7 @@
 
 TotalLINK 的模型行里放一个链接按钮，点开本机 `page_server` 上的 BT8 页面。页面接收该行带来的登录凭据与三个业务参数（`MFGNUM/MFBLIN/YARNGRP`），自行查模型 700 取输入、算完由操作员选定一个方案，确认后把**全部方案**以 JSON 回传给 TotalLINK，由服务端模型解析落库。
 
-当前实现（独立服务器 8765 + 单页 HTML）已经具备计算、环形排布交互与本地确认；本规格要把它改造成带路由、带配置、带回传的环境级服务。
+本地服务默认使用 8765 端口。BT8 页面提供计算、环形排布交互和确认回传。
 
 ---
 
@@ -296,7 +293,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
       { "rank": 1, "locked": true, "X1": 1.97, "X2": 1.29, "X3": 2.11,
         "cum_error": 0.00002, "cum_error_pct": 0.0002,
         "cum_rel_error": 0.0791, "cum_rel_error_pct": 7.91,
-        "total_feed_speed_D": 5.513483, "stage_label": "scipy",
+        "total_feed_speed_D": 5.513483, "btstot": 25, "stage_label": "scipy",
         "priority_ok": true, "warnings": [],
         "assign": [ …8 项… ], "colors": [ … ] },
       …
@@ -310,6 +307,7 @@ http://127.0.0.1:8765/bt8?loginID=<loginID>&MFGNUM=SFAA250700009&MFBLIN=120&YARN
 - `locked` 是该方案在界面是否锁定；本次确认的 `rank` 额外强制为 `true`（取 `r._locked || index + 1 === confirmedRank`，不要复用 `isPlanLocked()`——它会把「改为确认此方案」时的旧确认方案也算作锁定）。801 用它写 `MFGMATBTS.LOCKFLG`，与 `confirmedRank` 写 `RESFLG` 相互独立。
 - 不再为确认的方案加 `confirmed` 布尔——`rank` + `confirmedRank` 已经足够，避免两处真相。
 - 方案对象里保留 `assign` 与 `colors`，服务端需要完整排布与配色明细。
+- `btstot` 是该方案使用的整组 `MATRATCALC` 在牵伸归一前的合计，通常为 `100`。若扣除条搭后合计为 25%，报文填 `25`。计算和重算都返回该字段。
 
 ### 7.3 本地服务 → TotalLINK
 
@@ -342,13 +340,28 @@ TotalLINK 的返回是 `linkResult`，**`isSuccess` 是字符串**：
    - `AccessFail` → 「当前用户没有该模型的提交权限」；
    - `ModelNotExist` → 「模型 dmCode/dmNum 配置不正确」；
    - `NoConnection` → 「TotalLINK 服务端连接异常」；
-4. `data` 为数字（`dataType=Int32`）时是影响行数，正常显示在成功提示里。
+4. `data` 明确报告正数行数时，在成功提示中显示该行数。模型动作返回 `0` 时只显示提交成功。
 
 ### 7.5 安全
 
 - 服务只监听 `127.0.0.1`。
 - `/api/<feature>/confirm` 校验 `Origin`：带了 `Origin` 且主机不是 `127.0.0.1 / localhost / ::1` 的请求直接 403，防止别的网站借浏览器转发。
 - `loginID` 不写入任何日志或页面元素；日志里最多记录"已带 token"。
+
+### 7.6 模型 801 落库
+
+[801 动作脚本](../../BROTEX/reference/TMESMFGPLN10X727X%23801-牵伸计算结果处理.xml)读取 `PLANJSON`，按 `MFGNUM`、`MFBLIN`、`YARNGRP` 覆盖原记录。全部方案写入 `MFGMATBTS`，以方案数组中的顺序（从 1 起）填写 `RESNUM`。`confirmedRank` 对应的方案标为 `RESFLG=1`，其余方案标为 `0`。确认方案同时写入 `MFGMATBTSRES`，每个筒位一行，共八行。
+
+| 字段 | 取值 |
+| --- | --- |
+| `POS`、`MFMLIN`、`COLDES`、`COLSHO` | 所选方案 `assign` 中 A–H 各筒位的编号、材料行号、名称和简称 |
+| `MATRAT` | 对应筒位的实际百分比，取 `assign.speed`。20% 存为 `20` |
+| `BTSTOT` | 方案级 `btstot`，八行使用同一个值。旧报文缺该字段时，801 按模型 700 的计算口径，从当前数据汇总归一前的计算色比 |
+| `LINKAPPRROW` | 按 A–H 顺序扫描，按 `MFMLIN` 首次出现分配 `A02`、`B02` 等。同一 `MFMLIN` 复用颜色 |
+| `RESNUM`、`CREUSR`、`CRETIM` | 确认方案编号、操作用户和创建时间 |
+| `COCEXT` | 空字符串 |
+
+801 在同一个事务中保存方案快照和确认明细，并更新生产要求中的混预、混一备注。提交前校验确认明细共八行，且所有行的 `BTSTOT` 一致。写入失败时整笔回滚。
 
 ---
 
@@ -484,6 +497,7 @@ python page_server.py --no-open
 | 排布 | 8 个桶位（A–H）上各放哪种颜色；由 `assign` 派生 |
 | 组 | 两个速度相同的相邻桶位：AB、CD、EF、GH；CD 恒为 1.00 |
 | 桶位 | A–H 共 8 个，输入里用 `POSITION` 固定某些颜色 |
+| 色比合计 | `BTSTOT`，整组 `MATRATCALC` 归一前的合计，确认方案的 A–H 八行共用同一个值 |
 | 相对误差 | 单色误差口径：`abs(实际比例 − 目标比例) / 目标比例`。小色比（如 0.71%）即使实际为 0 也会得到 100%，不会被绝对百分点差掩盖 |
 | 累计误差 | 两个口径：`cum_error` = 绝对百分点差之和（保持旧语义，供 `CUMVAR`）；`cum_rel_error` = 相对误差之和（排序与页面展示） |
 | 优先色 | `PRIORITY=1` 的颜色，相对误差阈值 2%（普通色 5%） |
@@ -499,14 +513,13 @@ python page_server.py --no-open
 
 ## 12. 风险与未决
 
-1. **报文体积**：`results` 含全部方案的 `assign` 与 `colors`，方案多时 JSON 可达数百 KB。服务端模型的存储列需要 `TEXT / NVARCHAR(MAX)`；实现侧不对方案数做截断。
+1. **报文体积**：`results` 含全部方案的 `assign` 与 `colors`，方案多时 JSON 可达数百 KB。本地服务拒绝超过 4 MiB 的请求体，801 使用 `NVARCHAR(MAX)` 解析 `PLANJSON`。
 2. **颜色名称含分隔符**会让 `colors[]` 解析错位，影响「优先色误差」。真实数据触发再议。
-3. **服务端模型尚未设计**：本规格只固定请求体形状与判定规则；服务端如何解析 `PLANJSON`、如何保留全部方案并对确认方案特殊处理，由 TotalLINK 侧决定。
-4. **Token 来源**：由 TotalLINK 打开页面时下发，页面与本地服务都不负责登录与续期。
-5. **701 列名**：已定为 `MFMLINA`–`MFMLINH`（2026-12-04 BROSDEV 实测，issue #9）；TotalLINK 侧再改列名时页面的 `mapHistoryLines` 要同步。
-6. **进程池**：`workers` 越大内存占用越高（每进程一份 numpy/scipy 与输入数据）；8 桶位、5 色量级的输入下 16 worker 是默认值，内存吃紧时在 `settings.json` 调小，`workers=1` 退回单进程。
-7. **锁定方案不校验 POSITION**：锁定方案可能与新的桶位约束冲突而仍被保留（5.6），操作员需自行核对排条是否可用。
-8. **LOCKFLG 依赖 TotalLINK 侧模型**：801 要按 `$.locked` 写入、701 要返回该列；任一侧未同步时锁定不跨会话，页面仍按当前会话的锁定工作。加列之前的旧行没有 `LOCKFLG`，按未锁定处理。
+3. **Token 来源**：由 TotalLINK 打开页面时下发，页面与本地服务都不负责登录与续期。
+4. **701 列名**：已定为 `MFMLINA`–`MFMLINH`（2026-12-04 BROSDEV 实测，issue #9）；TotalLINK 侧再改列名时页面的 `mapHistoryLines` 要同步。
+5. **进程池**：`workers` 越大内存占用越高（每进程一份 numpy/scipy 与输入数据）；8 桶位、5 色量级的输入下 16 worker 是默认值，内存吃紧时在 `settings.json` 调小，`workers=1` 退回单进程。
+6. **锁定方案不校验 POSITION**：锁定方案可能与新的桶位约束冲突而仍被保留（5.6），操作员需自行核对排条是否可用。
+7. **LOCKFLG 依赖 TotalLINK 侧模型**：801 要按 `$.locked` 写入、701 要返回该列；任一侧未同步时锁定不跨会话，页面仍按当前会话的锁定工作。加列之前的旧行没有 `LOCKFLG`，按未锁定处理。
 
 ---
 

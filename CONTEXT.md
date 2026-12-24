@@ -26,6 +26,10 @@ _Avoid_: 克重、GRPBAS（页面/文档层用 TDKZ）
 配色计算的实际输入，由模型 700 按 `MATRAT − MATRATHY − 条搭占比` 折算；条搭占比 = `TDGS × TDKZ ÷ TOLKZ × 100`（TOLKZ = Σ(GRPQTY × GRPBAS)，全 0 时兜底 160）。仅折算结果 > 0 的行进入配色计算。
 _Avoid_: 色比（与 MATRAT 混淆时）
 
+**色比合计（BTSTOT）**
+
+同一任务行、同一纱线分组的计算色比在牵伸归一前的合计。通常为 `100`，扣除条搭后若合计为 `25`，确认方案的 A–H 八行均记为 `25`。
+
 ### 页面与模型
 
 **配棉要求**：
@@ -37,7 +41,7 @@ attach 模型 TMESMFGPLN10X727X#700，按 MFGNUM/MFBLIN/YARNGRP 返回计算色�
 _Avoid_: 输入接口
 
 **方案回传（模型 801）**：
-attach 模型 TMESMFGPLN10X727X#801，bt8 页面确认方案后经 linkDMGridRowSubmit（scriptType=4）把全部方案 JSON 写入 rowData.PLANJSON，由服务端解析落库 MFGMATBTS。
+bt8 页面通过 `linkDMGridRowSubmit`（`scriptType=4`）把全部方案写入 `rowData.PLANJSON` 并提交附加模型 `TMESMFGPLN10X727X#801`。801 将全部方案写入 `MFGMATBTS`，将确认方案的 A–H 八行明细写入 `MFGMATBTSRES`。再次确认时按任务单、任务行和纱线分组覆盖两张表中的记录。
 _Avoid_: 提交接口
 
 **锁定（LOCKFLG）**：

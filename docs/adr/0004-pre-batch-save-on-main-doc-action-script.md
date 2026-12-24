@@ -12,4 +12,4 @@ bt8 页面的配棉要求前置录入需要把全部颜色行的混预（MATRATH
 实施补记（2026-11-27，issue #4）：
 - 列型核实（`tlk model dict`，SYSTEMCODE/30 + conn=LINK01 + db=BROSDEV）：`MFGMAT.MATRATHY = decimal(9,6)`、`TDGS = smallint(2)`，脚本展开列型据此取 `DECIMAL(9,6)` / `SMALLINT`。
 - 空载荷守卫为双判据：`ISNULL(@JSON,'')=''` 或 `@JSON LIKE CHAR(35)+'%'+CHAR(35)`（后者覆盖 rowData 缺 `PREJSON` 键时 `#PREJSON#` 字面残留的情形——实测服务端不替换缺失的行级占位符）。两种空载荷路径均静默 no-op。
-- `Tamper/reference/TMESMFGPLN10X#727-新工艺要求.xml` 为导入快照，`MD5HASH` 仅为导出残留；导入时由服务端重算，再导入前无需手工清空。
+- 当时导出的 `TMESMFGPLN10X#727-新工艺要求.xml` 为导入快照，`MD5HASH` 由服务端在导入时重算。

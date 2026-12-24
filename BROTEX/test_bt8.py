@@ -356,6 +356,7 @@ class Bt8RegressionTests(unittest.TestCase):
                         "cum_rel_error_pct", "total_feed_speed_D"):
                 self.assertAlmostEqual(e[key], plan[key], delta=1e-6, msg=key)
             self.assertEqual(e["priority_ok"], plan["priority_ok"])
+            self.assertEqual(e["btstot"], plan["btstot"])
             self.assertEqual(e["warnings"], plan["warnings"])
             self.assertEqual(e["colors"], plan["colors"])
             for got_a, want_a in zip(e["assign"], plan["assign"]):
@@ -381,6 +382,7 @@ class Bt8RegressionTests(unittest.TestCase):
         shifted[0]["MATRATCALC"] = 20.0
         e = self.evaluate(shifted, plan)["plan"]
         self.assertGreater(e["cum_rel_error"], plan["cum_rel_error"])
+        self.assertEqual(e["btstot"], 110.0)
 
     def test_evaluate_missing_line(self):
         body = {"data": DATA, "x": [2, 2, 2],

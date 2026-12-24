@@ -553,7 +553,7 @@ def plan_shares(assign, x_vals, num_colors):
     return pcts, w_map, D
 
 
-def build_plan(json_data, targets, assign, x_vals, stage_label):
+def build_plan(json_data, targets, input_total, assign, x_vals, stage_label):
     """按输入、8 桶位落位与 X1/X2/X3 计算一个方案的全部指标（与 linkrun 单个结果同形）。
 
     返回 (plan, normal_over)：
@@ -615,6 +615,7 @@ def build_plan(json_data, targets, assign, x_vals, stage_label):
         'cum_rel_error': round(rel_sum, 4),
         'cum_rel_error_pct': round(rel_sum * 100.0, 4),
         'total_feed_speed_D': round(D_final, 6),
+        'btstot': round(input_total, 6),
         'stage_label': stage_label,
         'priority_ok': priority_ok,
         'warnings': warnings,
@@ -674,9 +675,10 @@ def evaluate(json_str):
             'history_row_missing', {'lines': missing})
 
     targets_raw = np.array([float(item['MATRATCALC']) for item in json_data])
-    targets = targets_raw / targets_raw.sum()
+    input_total = float(targets_raw.sum())
+    targets = targets_raw / input_total
     assign = [index_of[str(c)] for c in colors]
-    plan, _ = build_plan(json_data, targets, assign, x_vals, 'evaluate')
+    plan, _ = build_plan(json_data, targets, input_total, assign, x_vals, 'evaluate')
     plan.pop('_pcts')
     return json.dumps({'isSuccess': 1, 'plan': plan}, ensure_ascii=False, allow_nan=False)
 
@@ -699,7 +701,8 @@ def linkrun(json_str):
 
     # 目标比例归一化
     raw_targets = np.array([float(item["MATRATCALC"]) for item in json_data])
-    targets = raw_targets / raw_targets.sum()
+    input_total = float(raw_targets.sum())
+    targets = raw_targets / input_total
 
     # 结构下界预检：单色至少占 1 个桶位，占比不可能低于当前结构的单桶最小值。
     # 低于它的颜色（如 0.71%）无论怎么搜索都放不进去，先给出明确结论，
@@ -815,7 +818,7 @@ def linkrun(json_str):
             constraint_rejected += 1
             continue
 
-        plan, normal_over = build_plan(json_data, targets, final_assign, final_x,
+        plan, normal_over = build_plan(json_data, targets, input_total, final_assign, final_x,
                                        s.get('stage_label', 'Unknown'))
         # 普通色超出阈值 → 该方案不可行，直接丢弃（小色比不会被放过）；
         # 优先色超出阈值只记为「优先色未达标」，方案保留并排到后面

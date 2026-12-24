@@ -1,0 +1,588 @@
+<?xml version="1.0"?>
+<SysDataModelXML xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ModelCode>TMESMFGPLN10X727X</ModelCode>
+  <ModelNum>801</ModelNum>
+  <ModelDesc>牵伸计算结果处理</ModelDesc>
+  <KeyWords />
+  <DataMineCode />
+  <FunctionCode />
+  <ChartType />
+  <SQLScript />
+  <SQLUpdateScript />
+  <Ret1>0</Ret1>
+  <Ret2>0</Ret2>
+  <Ret3>0</Ret3>
+  <Ret4>0</Ret4>
+  <Ret5>0</Ret5>
+  <UseParameter>true</UseParameter>
+  <ConnString>LINK01</ConnString>
+  <ModuleCode />
+  <ParaLabel01>MFGNUM</ParaLabel01>
+  <ParaType01>STR</ParaType01>
+  <ParaSearchCode01 />
+  <ParaDefVal01 />
+  <ParaLabel02>MFBLIN</ParaLabel02>
+  <ParaType02>DEC</ParaType02>
+  <ParaSearchCode02 />
+  <ParaDefVal02 />
+  <ParaLabel03>YARNGRP</ParaLabel03>
+  <ParaType03>STR</ParaType03>
+  <ParaSearchCode03 />
+  <ParaDefVal03 />
+  <ParaLabel04 />
+  <ParaType04 />
+  <ParaSearchCode04 />
+  <ParaDefVal04 />
+  <ParaLabel05 />
+  <ParaType05 />
+  <ParaSearchCode05 />
+  <ParaDefVal05 />
+  <ParaLabel06 />
+  <ParaType06 />
+  <ParaSearchCode06 />
+  <ParaDefVal06 />
+  <ParaLabel07 />
+  <ParaType07 />
+  <ParaSearchCode07 />
+  <ParaDefVal07 />
+  <ParaLabel08 />
+  <ParaType08 />
+  <ParaSearchCode08 />
+  <ParaDefVal08 />
+  <ParaLabel09 />
+  <ParaType09 />
+  <ParaSearchCode09 />
+  <ParaDefVal09 />
+  <ParaLabel10 />
+  <ParaType10 />
+  <ParaSearchCode10 />
+  <ParaDefVal10 />
+  <SQLNew />
+  <SQLRemove />
+  <SQLClear>--LINKEXECOUTPUT
+DECLARE @MFGNUM VARCHAR(30) = '{0}';
+DECLARE @MFBLIN INT = 0{1};
+DECLARE @YARNGRP VARCHAR(30) = '{2}';
+
+DECLARE @JSON NVARCHAR(MAX) = N'#PLANJSON#';
+
+IF NULLIF(@JSON, N'') IS NULL OR @JSON = NCHAR(35) + N'PLANJSON' + NCHAR(35)
+  RETURN;
+
+IF @JSON LIKE N'%运行超时或未找到有效解%'
+BEGIN
+  SELECT N'运行超时或未找到有效解 Thời gian chạy quá lâu hoặc không tìm thấy giải pháp hợp lệ.' RPTMSG
+    , 0 RPTSTA;
+  RETURN;
+END;
+
+IF ISJSON(@JSON) &lt;&gt; 1
+  THROW 50001, N'方案回传数据不是有效的 JSON。', 1;
+
+DECLARE @RESNUM INT = TRY_CONVERT(INT, JSON_VALUE(@JSON, '$.confirmedRank'));
+
+IF @RESNUM IS NULL OR @RESNUM &lt; 1
+  THROW 50002, N'缺少有效的确认方案编号。', 1;
+
+DECLARE @ConfirmedPlan NVARCHAR(MAX);
+SELECT @ConfirmedPlan = value
+FROM OPENJSON(@JSON, '$.results')
+WHERE [key] = CONVERT(VARCHAR(11), @RESNUM - 1);
+
+DECLARE @ConfirmedAssign NVARCHAR(MAX) = JSON_QUERY(@ConfirmedPlan, '$.assign');
+DECLARE @BTSTOT DECIMAL(9, 6) = TRY_CONVERT(DECIMAL(9, 6), TRY_CONVERT(FLOAT, JSON_VALUE(@ConfirmedPlan, '$.btstot')));
+
+DECLARE @ConfirmedBuckets TABLE (
+  POS VARCHAR(8),
+  MFMLIN INT,
+  COLDES NVARCHAR(MAX),
+  COLSHO NVARCHAR(MAX),
+  MATRAT DECIMAL(9, 6)
+);
+
+-- speed 已经是单筒百分比。
+INSERT INTO @ConfirmedBuckets (POS, MFMLIN, COLDES, COLSHO, MATRAT)
+SELECT POS, MFMLIN, COLDES, COLSHO, MATRAT
+FROM OPENJSON(@ConfirmedAssign) WITH (
+  POS VARCHAR(8) '$.bucket',
+  MFMLIN INT '$.color',
+  COLDES NVARCHAR(MAX) '$.colordes',
+  COLSHO NVARCHAR(MAX) '$.colorsho',
+  MATRAT DECIMAL(9, 6) '$.speed'
+);
+
+IF (SELECT COUNT(*) FROM @ConfirmedBuckets) &lt;&gt; 8
+   OR (SELECT COUNT(DISTINCT POS) FROM @ConfirmedBuckets
+       WHERE DATALENGTH(POS) = 1 AND ASCII(POS) BETWEEN 65 AND 72
+         AND MFMLIN IS NOT NULL AND MATRAT BETWEEN 0 AND 100) &lt;&gt; 8
+  THROW 50003, N'确认方案必须包含 A 到 H 的 8 条完整筒位记录。', 1;
+
+-- 旧版页面未携带方案合计，按模型 700 的口径汇总全部归一前色比。
+IF @BTSTOT IS NULL
+BEGIN
+  DECLARE @TOLKZ DECIMAL(18, 2);
+  SELECT @TOLKZ = SUM(GRPQTY * GRPBAS)
+  FROM MFGOPD
+  WHERE MFGNUM = @MFGNUM AND MFBLIN = @MFBLIN AND YARNGRP = @YARNGRP
+    AND OPDTYP = 'MATGRP';
+
+  IF @TOLKZ = 0
+    SET @TOLKZ = 160;
+
+  ;WITH MaterialRatios AS (
+    SELECT ISNULL(M.MATRATHY, 0) AS MATRATHY,
+           CAST(M.MATRAT AS DECIMAL(18, 2)) - ISNULL(M.MATRATHY, 0)
+             - CAST(ISNULL(D.GRPBAS, 0) * ISNULL(M.TDGS, 0) / @TOLKZ * 100 AS DECIMAL(18, 6)) AS MATRATCALC
+    FROM MFGMAT M
+    LEFT JOIN MFGOPD D ON D.MFGNUM = M.MFGNUM AND D.MFBLIN = M.MFBLIN
+      AND D.YARNGRP = M.YARNGRP AND D.OPECOD = M.OPECOD AND D.OPDTYP = 'MATGRP'
+    WHERE M.MFGNUM = @MFGNUM AND M.MFBLIN = @MFBLIN AND M.YARNGRP = @YARNGRP
+  ), CalculationRatios AS (
+    SELECT MATRATCALC FROM MaterialRatios WHERE MATRATCALC &gt; 0
+    UNION ALL
+    SELECT SUM(MATRATHY) FROM MaterialRatios WHERE MATRATHY &gt; 0
+  )
+  SELECT @BTSTOT = SUM(MATRATCALC)
+  FROM CalculationRatios;
+END;
+
+IF @BTSTOT IS NULL OR @BTSTOT &lt;= 0
+  THROW 50005, N'无法取得确认方案归一前的色比合计。', 1;
+
+DECLARE @CREUSR VARCHAR(30) = '#LOGIN_USER#';
+DECLARE @CRETIM DATETIME = GETDATE();
+
+SET XACT_ABORT ON;
+BEGIN TRY
+  BEGIN TRANSACTION;
+
+  -- 按任务单、任务行和纱线分组覆盖确认明细及方案快照。
+  DELETE FROM MFGMATBTSRES WITH (HOLDLOCK)
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP;
+
+  DELETE FROM MFGMATBTS
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP;
+
+  ;WITH BaseData
+  AS (
+    SELECT @MFGNUM AS MFGNUM
+      , @MFBLIN AS MFBLIN
+      , @YARNGRP AS YARNGRP
+      , results.[key] + 1 AS RESNUM
+      , JSON_VALUE(results.value, '$.X1') AS X1
+      , JSON_VALUE(results.value, '$.X2') AS X2
+      , JSON_VALUE(results.value, '$.X3') AS X3
+      -- , JSON_VALUE(results.value, '$.X4') AS X4
+      , JSON_VALUE(results.value, '$.cum_error') AS cum_error
+      , JSON_VALUE(results.value, '$.total_feed_speed_D') AS total_feed_speed_D
+      , JSON_VALUE(results.value, '$.stage_label') AS stage_label
+      , CASE WHEN LOWER(JSON_VALUE(results.value, '$.locked')) IN ('true', '1')
+          THEN 1 ELSE 0 END AS LOCKFLG
+      , JSON_VALUE(assign.value, '$.bucket') AS bucket
+      , JSON_VALUE(assign.value, '$.color') AS color
+      , JSON_VALUE(assign.value, '$.colordes') AS colordes
+      , JSON_VALUE(assign.value, '$.colorsho') AS colorsho
+      , JSON_VALUE(assign.value, '$.x') AS x
+      , JSON_VALUE(assign.value, '$.speed') AS speed
+      , CASE WHEN results.[key] + 1 = @RESNUM
+          THEN 1 ELSE 0 END AS RESFLG
+      , @CREUSR AS CREUSR
+      , @CRETIM AS CRETIM
+    FROM OPENJSON(@JSON, '$.results') AS results
+    CROSS APPLY OPENJSON(results.value, '$.assign') AS assign
+    )
+  INSERT INTO [MFGMATBTS] (
+    [MFGNUM]
+    , [MFBLIN]
+    , [YARNGRP]
+    , [RESNUM]
+    , [RESFLG]
+    , [LOCKFLG]
+    -- , [STGLBL]
+    , [STRX]
+    , STRX1
+    , STRX2
+    , STRX3
+    -- , STRX4
+    , [CUMVAR]
+    , [FEEDSPEED]
+    , [MFMLINA]
+    , [MFMLINB]
+    , [MFMLINC]
+    , [MFMLIND]
+    , [MFMLINE]
+    , [MFMLINF]
+    , [MFMLING]
+    , [MFMLINH]
+    , [COLDESA]
+    , [COLDESB]
+    , [COLDESC]
+    , [COLDESD]
+    , [COLDESE]
+    , [COLDESF]
+    , [COLDESG]
+    , [COLDESH]
+    , [COLSHOA]
+    , [COLSHOB]
+    , [COLSHOC]
+    , [COLSHOD]
+    , [COLSHOE]
+    , [COLSHOF]
+    , [COLSHOG]
+    , [COLSHOH]
+    , [STRRATA]
+    , [STRRATB]
+    , [STRRATC]
+    , [STRRATD]
+    , [STRRATE]
+    , [STRRATF]
+    , [STRRATG]
+    , [STRRATH]
+    , [SPEEDA]
+    , [SPEEDB]
+    , [SPEEDC]
+    , [SPEEDD]
+    , [SPEEDE]
+    , [SPEEDF]
+    , [SPEEDG]
+    , [SPEEDH]
+    , [CREUSR]
+    , [CRETIM]
+    )
+  SELECT MFGNUM
+    , MFBLIN
+    , YARNGRP
+    , RESNUM
+    , MAX(RESFLG) RESFLG
+    , MAX(LOCKFLG) LOCKFLG
+    -- , MAX(stage_label) AS STGLBL
+    -- , MAX(CONCAT_WS('/', CAST(X1 AS decimal(18, 2)), CAST(X2 AS decimal(18, 2)), CAST(X3 AS decimal(18, 2)), CAST(X4 AS decimal(18, 2)))) AS STRX
+    , MAX(CONCAT_WS('/', CAST(X1 AS DECIMAL(18, 2)), CAST(X2 AS DECIMAL(18, 2)), CAST(X3 AS DECIMAL(18, 2)))) AS
+    STRX
+    , MAX(X1) AS X1
+    , MAX(X2) AS X2
+    , MAX(X3) AS X3
+    -- , MAX(X4) AS X4
+    , MAX(cum_error) AS CUMVAR
+    , MAX(total_feed_speed_D) AS FEEDSPEED
+    -- Color 转置
+    , MAX(CASE
+        WHEN bucket = 'A'
+          THEN color
+        END) AS MFMLINA
+    , MAX(CASE
+        WHEN bucket = 'B'
+          THEN color
+        END) AS MFMLINB
+    , MAX(CASE
+        WHEN bucket = 'C'
+          THEN color
+        END) AS MFMLINC
+    , MAX(CASE
+        WHEN bucket = 'D'
+          THEN color
+        END) AS MFMLIND
+    , MAX(CASE
+        WHEN bucket = 'E'
+          THEN color
+        END) AS MFMLINE
+    , MAX(CASE
+        WHEN bucket = 'F'
+          THEN color
+        END) AS MFMLINF
+    , MAX(CASE
+        WHEN bucket = 'G'
+          THEN color
+        END) AS MFMLING
+    , MAX(CASE
+        WHEN bucket = 'H'
+          THEN color
+        END) AS MFMLINH
+    -- Colordes 转置
+    , MAX(CASE
+        WHEN bucket = 'A'
+          THEN colordes
+        END) AS COLDESA
+    , MAX(CASE
+        WHEN bucket = 'B'
+          THEN colordes
+        END) AS COLDESB
+    , MAX(CASE
+        WHEN bucket = 'C'
+          THEN colordes
+        END) AS COLDESC
+    , MAX(CASE
+        WHEN bucket = 'D'
+          THEN colordes
+        END) AS COLDESD
+    , MAX(CASE
+        WHEN bucket = 'E'
+          THEN colordes
+        END) AS COLDESE
+    , MAX(CASE
+        WHEN bucket = 'F'
+          THEN colordes
+        END) AS COLDESF
+    , MAX(CASE
+        WHEN bucket = 'G'
+          THEN colordes
+        END) AS COLDESG
+    , MAX(CASE
+        WHEN bucket = 'H'
+          THEN colordes
+        END) AS COLDESH
+    -- Colorsho 转置
+    , MAX(CASE
+        WHEN bucket = 'A'
+          THEN colorsho
+        END) AS COLSHOA
+    , MAX(CASE
+        WHEN bucket = 'B'
+          THEN colorsho
+        END) AS COLSHOB
+    , MAX(CASE
+        WHEN bucket = 'C'
+          THEN colorsho
+        END) AS COLSHOC
+    , MAX(CASE
+        WHEN bucket = 'D'
+          THEN colorsho
+        END) AS COLSHOD
+    , MAX(CASE
+        WHEN bucket = 'E'
+          THEN colorsho
+        END) AS COLSHOE
+    , MAX(CASE
+        WHEN bucket = 'F'
+          THEN colorsho
+        END) AS COLSHOF
+    , MAX(CASE
+        WHEN bucket = 'G'
+          THEN colorsho
+        END) AS COLSHOG
+    , MAX(CASE
+        WHEN bucket = 'H'
+          THEN colorsho
+        END) AS COLSHOH
+    -- X 转置
+    , MAX(CASE
+        WHEN bucket = 'A'
+          THEN x
+        END) AS STRRATA
+    , MAX(CASE
+        WHEN bucket = 'B'
+          THEN x
+        END) AS STRRATB
+    , MAX(CASE
+        WHEN bucket = 'C'
+          THEN x
+        END) AS STRRATC
+    , MAX(CASE
+        WHEN bucket = 'D'
+          THEN x
+        END) AS STRRATD
+    , MAX(CASE
+        WHEN bucket = 'E'
+          THEN x
+        END) AS STRRATE
+    , MAX(CASE
+        WHEN bucket = 'F'
+          THEN x
+        END) AS STRRATF
+    , MAX(CASE
+        WHEN bucket = 'G'
+          THEN x
+        END) AS STRRATG
+    , MAX(CASE
+        WHEN bucket = 'H'
+          THEN x
+        END) AS STRRATH
+    -- Speed 转置
+    , MAX(CASE
+        WHEN bucket = 'A'
+          THEN speed
+        END) AS SPEEDA
+    , MAX(CASE
+        WHEN bucket = 'B'
+          THEN speed
+        END) AS SPEEDB
+    , MAX(CASE
+        WHEN bucket = 'C'
+          THEN speed
+        END) AS SPEEDC
+    , MAX(CASE
+        WHEN bucket = 'D'
+          THEN speed
+        END) AS SPEEDD
+    , MAX(CASE
+        WHEN bucket = 'E'
+          THEN speed
+        END) AS SPEEDE
+    , MAX(CASE
+        WHEN bucket = 'F'
+          THEN speed
+        END) AS SPEEDF
+    , MAX(CASE
+        WHEN bucket = 'G'
+          THEN speed
+        END) AS SPEEDG
+    , MAX(CASE
+        WHEN bucket = 'H'
+          THEN speed
+        END) AS SPEEDH
+    , CREUSR
+    , CRETIM
+  FROM BaseData
+  GROUP BY MFGNUM
+    , MFBLIN
+    , YARNGRP
+    , RESNUM
+    , CREUSR
+    , CRETIM
+  ORDER BY RESNUM;
+
+  -- 同一材料按 A-H 首次出现的筒位分配颜色。
+  ;WITH FirstPosition AS (
+    SELECT MFMLIN, MIN(POS) AS FirstPOS
+    FROM @ConfirmedBuckets
+    GROUP BY MFMLIN
+  ), MaterialColor AS (
+    SELECT MFMLIN, CONCAT(CHAR(64 + ROW_NUMBER() OVER (ORDER BY FirstPOS)), '02') AS LINKAPPRROW
+    FROM FirstPosition
+  )
+  INSERT INTO MFGMATBTSRES (
+    MFGNUM, MFBLIN, YARNGRP, POS, MFMLIN, COLDES, COLSHO, COCEXT,
+    MATRAT, BTSTOT, LINKAPPRROW, RESNUM, CREUSR, CRETIM
+  )
+  SELECT @MFGNUM, @MFBLIN, @YARNGRP, B.POS, B.MFMLIN, B.COLDES, B.COLSHO, N'',
+         B.MATRAT, @BTSTOT, C.LINKAPPRROW, @RESNUM, @CREUSR, @CRETIM
+  FROM @ConfirmedBuckets B
+  JOIN MaterialColor C ON C.MFMLIN = B.MFMLIN;
+
+  IF (SELECT COUNT(*) FROM MFGMATBTSRES
+      WHERE MFGNUM = @MFGNUM AND MFBLIN = @MFBLIN AND YARNGRP = @YARNGRP
+        AND RESNUM = @RESNUM AND BTSTOT = @BTSTOT) &lt;&gt; 8
+    THROW 50004, N'确认方案的 8 行筒位明细或色比合计未完整写入。', 1;
+
+  -- 生产要求：原模型 TMESMFGPLN10X727X701X/501「确定方案」逻辑
+  DECLARE @HYINFO NVARCHAR(100) = '';
+  DECLARE @H1INFO NVARCHAR(300) = '';
+  DECLARE @HYMIN DECIMAL(18, 6) = 0;
+  DECLARE @HYSUM DECIMAL(18, 6) = 0;
+  DECLARE @TDINFO NVARCHAR(100) = '';
+  DECLARE @TDGSSUM INT = 0;
+
+  -- 混预信息
+  SELECT @HYMIN = MIN(MATRATHY)
+    , @HYSUM = SUM(MATRATHY)
+  FROM MFGMAT
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP
+    AND MATRATHY &gt; 0;
+
+  IF @HYMIN &gt; 0
+  BEGIN
+    SELECT @HYINFO = STRING_AGG(CONCAT(HYRAT, CPNITMVER), '/')
+    FROM (
+      SELECT CPNITMVER
+        , MATRATHY
+        , CAST(MATRATHY / @HYSUM * 8 AS INT) AS HYRAT
+      FROM MFGMAT
+      WHERE MFGNUM = @MFGNUM
+        AND MFBLIN = @MFBLIN
+        AND YARNGRP = @YARNGRP
+        AND MATRATHY &lt;&gt; 0
+      ) A;
+  END
+
+  -- 新工艺信息（取确认方案那一行）
+  SELECT @H1INFO = COLSHOA + '+ ' + COLSHOB + '/' + COLSHOC + '+ ' + COLSHOD + '/'
+      + COLSHOE + '+ ' + COLSHOF + '/' + COLSHOG + '+ ' + COLSHOH + ' (' + STRX + ')'
+  FROM MFGMATBTS
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP
+    AND RESFLG = 1;
+
+  -- 条搭信息
+  SELECT @TDGSSUM = SUM(TDGS)
+  FROM MFGMAT
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP
+    AND TDGS &gt; 0;
+
+  IF @TDGSSUM &gt; 0
+  BEGIN
+    SELECT @TDINFO = N'条搭: ' + STRING_AGG(CONCAT(CPNITMVER, '-', TDGS, '根'), ',')
+    FROM (
+      SELECT N'新工艺条' CPNITMVER
+        , 8 - @TDGSSUM TDGS
+      UNION ALL
+      SELECT CPNITMVER
+        , TDGS
+      FROM MFGMAT
+      WHERE MFGNUM = @MFGNUM
+        AND MFBLIN = @MFBLIN
+        AND YARNGRP = @YARNGRP
+        AND TDGS &gt; 0
+      ) A;
+  END
+
+  -- 写回生产要求
+  UPDATE MFGOPD
+  SET REMARK = @HYINFO
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP
+    AND OPEDES = N'混预';
+
+  UPDATE MFGOPD
+  SET REMARK = @H1INFO + ' ' + @TDINFO
+  WHERE MFGNUM = @MFGNUM
+    AND MFBLIN = @MFBLIN
+    AND YARNGRP = @YARNGRP
+    AND OPEDES = N'混一';
+
+  COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+  IF XACT_STATE() &lt;&gt; 0
+    ROLLBACK TRANSACTION;
+  THROW;
+END CATCH;</SQLClear>
+  <H5List />
+  <H5Detail />
+  <H5Edit />
+  <H5Chart />
+  <H5MaxLines>0</H5MaxLines>
+  <AllDataTreatTitle />
+  <H5NewRec />
+  <H5Para />
+  <H5AttPara />
+  <CallFunction />
+  <JavaScript />
+  <H5GridHeader />
+  <H5GridDetail />
+  <ImageFile>#LINKRES#04</ImageFile>
+  <ListPrint />
+  <MD5HASH />
+  <ModelSetting />
+  <ShowInMenu>false</ShowInMenu>
+  <SysModelFlag>false</SysModelFlag>
+  <DMUsage>
+    <DMUsage>
+      <DMCODE>TMESMFGPLN10X727X</DMCODE>
+      <DMNUM>801</DMNUM>
+      <SCRIPT>4</SCRIPT>
+      <DMUSAGE>牵伸计算结果处理
+
+params: ["任务单号MFGNUM","进度行号MFBLIN","纱线分组YARNGRP"]</DMUSAGE>
+    </DMUsage>
+  </DMUsage>
+</SysDataModelXML>

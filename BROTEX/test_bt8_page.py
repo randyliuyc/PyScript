@@ -180,7 +180,7 @@ const data = [{MFMLIN: 20}, {MFMLIN: 112}, {MFMLIN: 120}, {MFMLIN: 150}, {MFMLIN
 const pick = rows => { const r = api.pickConfirmedHistory(rows); return r ? r.RESNUM : null; };
 const lockPick = (rows, confirmed) => api.pickLockedHistory(rows, confirmed).map(r => r.RESNUM);
 const confirmedLocked = row(2, true, L, {LOCKFLG: true});
-const wirePlan = {X1: 2, X2: 2, X3: 2, assign: [], colors: []};
+const wirePlan = {X1: 2, X2: 2, X3: 2, btstot: 25, assign: [], colors: []};
 const wireAt = (i, rank, locked) => api.wireResult(Object.assign({}, wirePlan, {_locked: locked}), i, rank);
 const out = {
   pickBool: pick([row(1, false, L), row(2, true, L), row(3, false, L)]),
@@ -198,6 +198,7 @@ const out = {
   // 确认的 rank 强制 locked，手动锁定也保留
   wireLocked: [wireAt(0, 1, false).locked, wireAt(1, 1, false).locked, wireAt(2, 1, true).locked],
   wireRank: wireAt(2, 1, false).rank,
+  wireTotal: wireAt(2, 1, false).btstot,
   mapOk: api.mapHistoryLines(row(1, true, L), data),
   mapText: api.mapHistoryLines(row(1, true, L.map(String)), data),
   mapNull: api.mapHistoryLines(row(1, true, [20, null, 20, 112, '', 99999, 112, 120]), data),
@@ -1260,6 +1261,7 @@ class PageServerTests(unittest.TestCase):
         got = self.history_logic()
         self.assertEqual(got['wireLocked'], [True, False, True])
         self.assertEqual(got['wireRank'], 3)
+        self.assertEqual(got['wireTotal'], 25)
 
     @unittest.skipUnless(shutil.which('node'), '需要 node 才能抽出页面脚本做逻辑验证')
     def test_history_maps_lines_to_current_input(self):
